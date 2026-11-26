@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
@@ -10,7 +10,7 @@ import {
   Segmented, StatusBadge,
 } from "@/components/ui";
 import {
-  getBoxFollowUp, getCurrentActor, getFollowUp, getJournal, listPendingConditioning,
+  getBoxFollowUp, getCurrentActor, getFollowUp, getJournal, getStageBoxes, listPendingConditioning,
   type BoxStage, type FollowUpPending, type Gesture, type GestureKind,
 } from "@/lib/api";
 import { Icons } from "@/lib/icons";
@@ -79,8 +79,7 @@ function Suivi() {
   const counts = useMemo(() => new Map(data?.stages.map((s) => [s.stage, s]) ?? []), [data]);
 
   const pending = useMemo(() => (data?.toFinish ?? [])
-    .filter((p) => !stageFilter || p.box.stage === stageFilter)
-    .filter((p) => pendingWho === "all" || p.box.by === me), [data, stageFilter, pendingWho, me]);
+    .filter((p) => pendingWho === "all" || p.box.by === me), [data, pendingWho, me]);
 
   const gestures = useMemo(() => {
     const kinds = GESTURE_FILTER[gestureFilter].kinds;
@@ -116,7 +115,6 @@ function Suivi() {
         {BOX_STAGE_ORDER.map((stage) => {
           const c = counts.get(stage);
           const meta = BOX_STAGE[stage];
-          const actionable = stage === "ARRIVED" || stage === "IN_PREPARATION" || stage === "REMOVED";
           const late = c?.overdue ?? 0;
           const note = late > 0
             ? stage === "ON_LOAN" ? `dont ${late} en retard` : `dont ${late} depuis plus de ${data?.thresholdDays} j`
@@ -124,34 +122,30 @@ function Suivi() {
           return (
             <StageTile key={stage} icon={meta.icon} tone={late > 0 ? "warning" : tileTone(meta.tone)} label={meta.plural}
               value={c?.count} note={note} active={stageFilter === stage}
-              onClick={actionable ? () => setStageFilter(stageFilter === stage ? null : stage) : undefined} />
+              onClick={() => setStageFilter(stageFilter === stage ? null : stage)} />
           );
         })}
       </div>
 
-      {/* À terminer */}
+      {/* Une tuile choisie : ses boîtes ; sinon, ce qui reste à terminer */}
+      {stageFilter ? (
+        <StageBoxes key={stageFilter} stage={stageFilter} onClose={() => setStageFilter(null)} onOpen={select} />
+      ) : (
       <Card padding={0} style={{ overflow: "hidden", marginBottom: 24 }}>
         <div style={{ padding: "16px 18px 12px" }}>
           <CardHeader
             title={`À terminer${data ? ` · ${data.toFinish.length}${data.truncated ? "+" : ""}` : ""}`}
-            subtitle="Boîtes arrivées, en préparation ou retirées, et prêts en retard : la plus ancienne en haut."
+            subtitle="Boîtes arrivées, en préparation ou retirées, et prêts en retard : la plus ancienne en haut. Toucher une tuile montre ses boîtes."
             action={
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                {stageFilter && (
-                  <Button size="sm" variant="ghost" onClick={() => setStageFilter(null)} icon={<Icons.close size={13} />}>
-                    {BOX_STAGE[stageFilter].plural}
-                  </Button>
-                )}
-                <Segmented<Who> value={pendingWho} onChange={setPendingWho}
-                  options={[{ value: "all", label: "Tout le monde" }, { value: "me", label: "Mes gestes" }]} />
-              </div>
+              <Segmented<Who> value={pendingWho} onChange={setPendingWho}
+                options={[{ value: "all", label: "Tout le monde" }, { value: "me", label: "Mes gestes" }]} />
             }
           />
         </div>
         {followUp.isLoading && <p style={muted}>Chargement…</p>}
         {data && pending.length === 0 && (
           <EmptyState icon={<Icons.success size={30} />} title="Rien à terminer"
-            description={pendingWho === "me" || stageFilter ? "Aucune boîte avec ce filtre." : "Toutes les boîtes sont à leur place."} />
+            description={pendingWho === "me" ? "Aucune boîte avec ce filtre." : "Toutes les boîtes sont à leur place."} />
         )}
         {pending.length > 0 && (
           <table>
@@ -167,6 +161,7 @@ function Suivi() {
           </table>
         )}
       </Card>
+      )}
 
       {/* Journal des gestes */}
       <Card padding={0} style={{ overflow: "hidden" }}>
@@ -238,10 +233,87 @@ function StageTile({ icon, tone, label, value, note, active, onClick }: {
   );
   if (!onClick) return body;
   return (
-    <button type="button" onClick={onClick} aria-pressed={active} title="Filtrer la liste à terminer"
+    <button type="button" onClick={onClick} aria-pressed={active} title={active ? "Revenir à « À terminer »" : "Voir ces boîtes"}
       style={{ padding: 0, border: "none", background: "none", cursor: "pointer", font: "inherit", color: "inherit" }}>
       {body}
     </button>
+  );
+}
+
+/** Ce que montre chaque tuile, dit en tête de sa liste. */
+const STAGE_LIST: Record<BoxStage, { subtitle: string; empty: string }> = {
+  LABELLED: { subtitle: "Étiquetées, jamais pointées ni remplies : en stock ou chez le service versant.", empty: "Aucune boîte seulement étiquetée." },
+  IN_PREPARATION: { subtitle: "Des dossiers dedans, arrivée pas encore pointée : la plus ancienne en haut.", empty: "Aucune boîte en préparation." },
+  ARRIVED: { subtitle: "Pointées à l'arrivée, en zone tampon, à ranger : la plus ancienne en haut.", empty: "Aucune boîte à ranger." },
+  SHELVED: { subtitle: "À leur place, rangées par adresse.", empty: "Aucune boîte rangée." },
+  ON_LOAN: { subtitle: "Sorties en prêt, place gardée : par date de retour prévue.", empty: "Aucune boîte en prêt." },
+  REMOVED: { subtitle: "Retirées de leur tablette, ni rangées ni pointées depuis : la plus ancienne en haut.", empty: "Aucune boîte retirée." },
+  DESTROYED: { subtitle: "Détruites : la plus récente en haut.", empty: "Aucune boîte détruite." },
+};
+
+/** Les boîtes d'une tuile, cherchées et chargées sur le serveur, 50 par 50. */
+function StageBoxes({ stage, onClose, onOpen }: { stage: BoxStage; onClose: () => void; onOpen: (id: string) => void }) {
+  const [text, setText] = useState("");
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setQ(text.trim()), 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  const list = useInfiniteQuery({
+    queryKey: ["stage-boxes", stage, q],
+    queryFn: ({ pageParam }) => getStageBoxes(stage, q, pageParam, 50),
+    initialPageParam: 0,
+    getNextPageParam: (last) => {
+      const next = last.offset + last.boxes.length;
+      return last.boxes.length > 0 && next < last.total ? next : undefined;
+    },
+  });
+  const boxes = list.data?.pages.flatMap((p) => p.boxes) ?? [];
+  const total = list.data?.pages[0]?.total;
+  const meta = BOX_STAGE[stage];
+  return (
+    <Card padding={0} style={{ overflow: "hidden", marginBottom: 24 }}>
+      <div style={{ padding: "16px 18px 12px" }}>
+        <CardHeader
+          title={`${meta.plural}${total !== undefined ? ` · ${total}` : ""}`}
+          subtitle={STAGE_LIST[stage].subtitle}
+          action={
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Boîte, code, adresse, emprunteur…"
+                aria-label={`Chercher dans les boîtes ${meta.plural.toLowerCase()}`} style={{ ...selectStyle, minWidth: 240 }} />
+              <Button size="sm" variant="ghost" onClick={onClose} icon={<Icons.close size={13} />}>Revenir à « À terminer »</Button>
+            </div>
+          }
+        />
+      </div>
+      {list.isLoading && <p style={muted}>Chargement…</p>}
+      {list.isError && <div style={{ padding: "0 18px 16px" }}><Alert tone="danger" title="Liste indisponible">{(list.error as Error).message}</Alert></div>}
+      {list.data && boxes.length === 0 && (
+        <EmptyState icon={<Icons.success size={30} />} title={q ? "Aucune boîte trouvée" : STAGE_LIST[stage].empty}
+          description={q ? `Rien ne correspond à « ${q} ».` : undefined} />
+      )}
+      {boxes.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Boîte</th><th>État</th><th>{stage === "ON_LOAN" ? "Retour prévu" : "Depuis"}</th><th>Par</th><th>Où</th>
+              <th style={{ textAlign: "right" }}>Dossiers</th><th>Prochaine action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {boxes.map((p) => <PendingRow key={p.box.id} p={p} onOpen={() => onOpen(p.box.id)} />)}
+          </tbody>
+        </table>
+      )}
+      {list.hasNextPage && (
+        <div style={{ padding: "12px 18px", display: "flex", alignItems: "center", gap: 12 }}>
+          <Button size="sm" variant="secondary" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+            {list.isFetchingNextPage ? "Chargement…" : "Afficher 50 de plus"}
+          </Button>
+          <span style={{ fontSize: 12, color: "var(--text-tertiary)" }}>{boxes.length} sur {total}</span>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -250,6 +322,10 @@ function PendingRow({ p, onOpen }: { p: FollowUpPending; onOpen: () => void }) {
   const meta = BOX_STAGE[b.stage];
   const where = b.stage === "REMOVED" ? `Retirée de ${shortPath(b.fromPath)}`
     : b.stage === "ON_LOAN" ? `Chez ${b.loanBorrower ?? "l'emprunteur"}, retour prévu le ${day(b.loanDue)}`
+      + (b.positionPath ? ` · place gardée : ${shortPath(b.positionPath)}` : "")
+    : b.stage === "SHELVED" ? shortPath(b.positionPath)
+    : b.stage === "LABELLED" ? "Pas encore pointée"
+    : b.stage === "DESTROYED" ? "—"
     : "Zone tampon";
   const age = b.stage === "ON_LOAN" ? null : daysSince(b.since);
   return (
@@ -274,7 +350,7 @@ function PendingRow({ p, onOpen }: { p: FollowUpPending; onOpen: () => void }) {
           <div style={{ fontSize: 11, color: "var(--warning-700)", whiteSpace: "nowrap" }}>contenu non déclaré</div>
         )}
       </td>
-      <td style={{ maxWidth: 300 }}>{p.nextAction}</td>
+      <td style={{ maxWidth: 300 }}>{p.nextAction ?? <span style={{ color: "var(--text-tertiary)" }}>Rien</span>}</td>
     </tr>
   );
 }

@@ -30,7 +30,19 @@ public interface MagasinFollowUpQueries {
         long recordCount,
         UUID positionId,
         String loanBorrower,
-        Instant loanDue) {}
+        Instant loanDue,
+        /** Le chemin de sa place (rangée, ou gardée pendant un prêt). */
+        String positionPath) {}
+
+    /** Une page de boîtes d'un état, et combien il y en a en tout. */
+    record BoxPage(long total, List<BoxStatus> boxes) {}
+
+    /**
+     * Les boîtes d'un état, page par page. {@code query} cherche dans le code, le libellé, l'adresse et
+     * l'emprunteur (null = toutes). Ordre : rangées par adresse, prêts par retour prévu, zone tampon la
+     * plus ancienne d'abord, étiquetées par code, détruites la plus récente d'abord.
+     */
+    BoxPage byStage(TenantId tenant, BoxStage stage, String query, int offset, int limit);
 
     /** Compteur d'un état : total, et combien sont en retard. */
     record StageCount(BoxStage stage, long count, long overdue) {}

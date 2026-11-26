@@ -4,7 +4,9 @@ import com.jokkorm.application.audit.AuditChainService;
 import com.jokkorm.commons.tenancy.TenantContext;
 import com.jokkorm.commons.tenancy.TenantId;
 import com.jokkorm.domain.audit.AuditTargetType;
+import com.jokkorm.domain.physical.BoxStage;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxPage;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxStatus;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.GestureKind;
@@ -34,6 +36,7 @@ public class MagasinFollowUpService {
 
     static final int TO_FINISH_LIMIT = 300;
     static final int MAX_GESTURES = 1000;
+    static final int MAX_PAGE = 200;
 
     /** Une boîte à terminer, avec ce qu'il reste à faire. */
     public record Pending(BoxStatus box, boolean overdue, String nextAction) {}
@@ -78,6 +81,24 @@ public class MagasinFollowUpService {
             pending.add(new Pending(b, overdue(b, threshold, now), nextAction(b, overdue(b, threshold, now))));
         }
         return new Summary(alertDays, total, stages, pending, boxes.size() > TO_FINISH_LIMIT);
+    }
+
+    /** Les boîtes d'un état (une tuile du parcours), page par page, avec ce qu'il reste à faire. */
+    public record StageList(BoxStage stage, long total, int offset, List<Pending> boxes) {}
+
+    @Transactional(readOnly = true)
+    public StageList boxes(BoxStage stage, String query, int offset, int limit) {
+        TenantId tenant = TenantContext.current();
+        Instant now = clock.instant();
+        Instant threshold = threshold(now);
+        int from = Math.max(0, offset);
+        BoxPage page = queries.byStage(tenant, stage, query, from, Math.max(1, Math.min(limit, MAX_PAGE)));
+        List<Pending> boxes = new ArrayList<>(page.boxes().size());
+        for (BoxStatus b : page.boxes()) {
+            boolean late = overdue(b, threshold, now);
+            boxes.add(new Pending(b, late, nextAction(b, late)));
+        }
+        return new StageList(stage, page.total(), from, boxes);
     }
 
     /** Journal des gestes, le plus récent d'abord. {@code actor} null = tout le monde. */

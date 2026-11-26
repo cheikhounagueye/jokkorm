@@ -33,7 +33,7 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
      */
     private static final String BOXES = """
         WITH b AS (
-          SELECT c.id, c.barcode, c.label, c.state, c.position_id, c.received_by,
+          SELECT c.id, c.barcode, c.label, c.state, c.position_id, c.received_by, pos.path AS position_path,
                  GREATEST(c.created_at, c.received_at, c.last_moved_at) AS buffer_since,
                  rc.n AS record_count,
                  loan.borrower_name, loan.expected_return_at, loan.status AS loan_status,
@@ -48,6 +48,7 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
                    ELSE 'LABELLED'
                  END AS stage
           FROM physical_container c
+          LEFT JOIN storage_location pos ON pos.id = c.position_id AND pos.tenant_id = c.tenant_id
           LEFT JOIN LATERAL (
             SELECT l.borrower_name, l.expected_return_at, l.status FROM physical_loan l
             WHERE l.tenant_id = c.tenant_id AND l.container_id = c.id AND l.status IN ('OUT', 'OVERDUE')
@@ -59,10 +60,14 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
         )
         """;
 
-    /** Qui a mis la boîte dans son état, et d'où vient une boîte retirée. Paramètres : espace, espace. */
+    /**
+     * Qui a mis la boîte dans son état, et d'où vient une boîte retirée. {@code %s} : la source des
+     * boîtes (« b », ou une page déjà découpée), lue sous l'alias {@code b}. Paramètres : espace ×3.
+     */
     private static final String DETAILS = """
-        SELECT b.*, rm.actor AS removed_by, rm.metadata AS removed_meta, fill.actor AS filled_by
-        FROM b
+        SELECT b.*, rm.actor AS removed_by, rm.metadata AS removed_meta, fill.actor AS filled_by,
+               pl.actor AS placed_by
+        FROM %s b
         LEFT JOIN LATERAL (
           SELECT a.actor, a.metadata FROM audit_event a
           WHERE a.tenant_id = ? AND a.target_type = 'CONTAINER' AND a.target_id = b.id
@@ -72,6 +77,11 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
           SELECT m.actor FROM physical_movement m
           WHERE m.tenant_id = ? AND m.container_id = b.id
           ORDER BY m.occurred_at DESC LIMIT 1) fill ON b.stage = 'IN_PREPARATION'
+        LEFT JOIN LATERAL (
+          SELECT a.actor FROM audit_event a
+          WHERE a.tenant_id = ? AND a.target_type = 'CONTAINER' AND a.target_id = b.id
+            AND a.action IN ('CONTAINER_PLACED', 'CONTAINER_MOVED')
+          ORDER BY a.ts DESC LIMIT 1) pl ON b.stage = 'SHELVED'
         """;
 
     private static final String OVERDUE_LOAN = "(b.loan_status = 'OVERDUE' OR b.expected_return_at < ?)";
@@ -106,20 +116,65 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
         String filter = "AND ((c.position_id IS NULL AND c.state <> 'DESTROYED') OR EXISTS ("
             + "SELECT 1 FROM physical_loan l2 WHERE l2.tenant_id = c.tenant_id AND l2.container_id = c.id "
             + "AND l2.status IN ('OUT', 'OVERDUE')))";
-        return jdbc.query(BOXES.formatted(filter) + DETAILS + """
+        return jdbc.query(BOXES.formatted(filter) + DETAILS.formatted("b") + """
                 WHERE b.stage IN ('REMOVED', 'ARRIVED', 'IN_PREPARATION') OR (b.stage = 'ON_LOAN' AND %s)
                 ORDER BY CASE WHEN b.stage = 'ON_LOAN' THEN b.expected_return_at ELSE b.buffer_since END ASC, b.barcode
                 LIMIT ?
                 """.formatted(OVERDUE_LOAN),
             JdbcMagasinFollowUpQueries::status,
-            tenant.value(), tenant.value(), tenant.value(), Timestamp.from(now), limit);
+            tenant.value(), tenant.value(), tenant.value(), tenant.value(), Timestamp.from(now), limit);
     }
 
     @Override
     public Optional<BoxStatus> status(TenantId tenant, UUID containerId) {
-        return jdbc.query(BOXES.formatted("AND c.id = ?") + DETAILS,
+        return jdbc.query(BOXES.formatted("AND c.id = ?") + DETAILS.formatted("b"),
             JdbcMagasinFollowUpQueries::status,
-            tenant.value(), containerId, tenant.value(), tenant.value()).stream().findFirst();
+            tenant.value(), containerId, tenant.value(), tenant.value(), tenant.value()).stream().findFirst();
+    }
+
+    @Override
+    public BoxPage byStage(TenantId tenant, BoxStage stage, String query, int offset, int limit) {
+        // Ne lit que les boîtes qui peuvent être dans cet état ; l'état exact est ensuite celui de BOXES.
+        String filter = switch (stage) {
+            case DESTROYED -> "AND c.state = 'DESTROYED'";
+            case ON_LOAN -> "AND EXISTS (SELECT 1 FROM physical_loan l2 WHERE l2.tenant_id = c.tenant_id "
+                + "AND l2.container_id = c.id AND l2.status IN ('OUT', 'OVERDUE'))";
+            case SHELVED -> "AND c.position_id IS NOT NULL AND c.state <> 'DESTROYED'";
+            case REMOVED, ARRIVED, IN_PREPARATION, LABELLED -> "AND c.position_id IS NULL AND c.state <> 'DESTROYED'";
+        };
+        String order = switch (stage) {
+            case SHELVED -> "b.position_path, b.barcode";
+            case ON_LOAN -> "b.expected_return_at, b.barcode";
+            case LABELLED -> "b.barcode";
+            case DESTROYED -> "b.buffer_since DESC, b.barcode";
+            case REMOVED, ARRIVED, IN_PREPARATION -> "b.buffer_since, b.barcode";
+        };
+        List<Object> params = new ArrayList<>();
+        params.add(tenant.value());
+        StringBuilder page = new StringBuilder(", pg AS (SELECT b.*, count(*) OVER () AS total FROM b WHERE b.stage = ?");
+        params.add(stage.name());
+        String q = query == null ? "" : query.strip();
+        if (!q.isEmpty()) {
+            String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+            page.append(" AND (b.barcode ILIKE ? OR b.label ILIKE ? OR b.position_path ILIKE ? OR b.borrower_name ILIKE ?)");
+            for (int i = 0; i < 4; i++) params.add(like);
+        }
+        page.append(" ORDER BY ").append(order).append(" LIMIT ? OFFSET ?)\n");
+        params.add(limit);
+        params.add(offset);
+        params.add(tenant.value());
+        params.add(tenant.value());
+        params.add(tenant.value());
+
+        List<BoxStatus> boxes = new ArrayList<>();
+        long[] total = {0};
+        jdbc.query(BOXES.formatted(filter) + page + DETAILS.formatted("pg") + " ORDER BY " + order,
+            rs -> {
+                total[0] = rs.getLong("total");
+                boxes.add(status(rs, boxes.size()));
+            },
+            params.toArray());
+        return new BoxPage(total[0], boxes);
     }
 
     private static BoxStatus status(ResultSet rs, int row) throws SQLException {
@@ -128,6 +183,7 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
             case ARRIVED -> rs.getString("received_by");
             case REMOVED -> rs.getString("removed_by");
             case IN_PREPARATION -> rs.getString("filled_by");
+            case SHELVED -> rs.getString("placed_by");
             default -> null;
         };
         Instant since = stage == BoxStage.ON_LOAN ? instant(rs, "expected_return_at") : instant(rs, "buffer_since");
@@ -136,7 +192,7 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
             ContainerState.valueOf(rs.getString("state")), stage, since, by,
             stage == BoxStage.REMOVED ? meta(rs.getString("removed_meta")).get("from") : null,
             rs.getLong("record_count"), rs.getObject("position_id", UUID.class),
-            rs.getString("borrower_name"), instant(rs, "expected_return_at"));
+            rs.getString("borrower_name"), instant(rs, "expected_return_at"), rs.getString("position_path"));
     }
 
     // --- journal ---------------------------------------------------------------------------------

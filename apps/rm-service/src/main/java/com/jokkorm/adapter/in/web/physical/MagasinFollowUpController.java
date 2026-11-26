@@ -3,6 +3,7 @@ package com.jokkorm.adapter.in.web.physical;
 import com.jokkorm.application.physical.MagasinFollowUpService;
 import com.jokkorm.commons.role.RoleContext;
 import com.jokkorm.commons.role.UserRole;
+import com.jokkorm.domain.physical.BoxStage;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,6 +42,21 @@ public class MagasinFollowUpController {
     public MagasinFollowUpService.Summary summary() {
         requireStaff();
         return followUp.summary();
+    }
+
+    @GetMapping("/boxes")
+    @Operation(
+        summary = "Les boîtes d'un état (une tuile du parcours), page par page.",
+        description = "stage = DESTROYED, ON_LOAN, SHELVED, REMOVED, ARRIVED, IN_PREPARATION ou LABELLED (même calcul que "
+            + "les compteurs). q cherche dans le code, le libellé, l'adresse et l'emprunteur. limit ≤ 200. Rangées par "
+            + "adresse, prêts par retour prévu, zone tampon la plus ancienne d'abord.")
+    public MagasinFollowUpService.StageList boxes(
+        @RequestParam BoxStage stage,
+        @RequestParam(required = false) String q,
+        @RequestParam(defaultValue = "0") int offset,
+        @RequestParam(defaultValue = "50") int limit) {
+        requireStaff();
+        return followUp.boxes(stage, q, offset, limit);
     }
 
     @GetMapping("/journal")

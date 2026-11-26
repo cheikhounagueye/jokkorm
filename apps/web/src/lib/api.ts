@@ -1321,11 +1321,16 @@ export interface BoxStatus {
   positionId: string | null;
   loanBorrower: string | null;
   loanDue: string | null;
+  /** Chemin de sa place : rangée, ou gardée pendant un prêt. */
+  positionPath: string | null;
 }
 
 export interface StageCount { stage: BoxStage; count: number; overdue: number }
 
 export interface FollowUpPending { box: BoxStatus; overdue: boolean; nextAction: string | null }
+
+/** Les boîtes d'une tuile du parcours, une page. */
+export interface StageList { stage: BoxStage; total: number; offset: number; boxes: FollowUpPending[] }
 
 export interface FollowUpSummary {
   thresholdDays: number;
@@ -1368,6 +1373,14 @@ export interface BoxFollowUp {
 export async function getFollowUp(): Promise<FollowUpSummary> {
   const r = await fetch(`${MAGASIN}/follow-up`, { headers: accessHeaders() });
   return parse<FollowUpSummary>(r);
+}
+
+/** Les boîtes d'un état ; `q` cherche dans le code, le libellé, l'adresse et l'emprunteur. */
+export async function getStageBoxes(stage: BoxStage, q: string, offset = 0, limit = 50): Promise<StageList> {
+  const qs = new URLSearchParams({ stage, offset: String(offset), limit: String(limit) });
+  if (q.trim()) qs.set("q", q.trim());
+  const r = await fetch(`${MAGASIN}/boxes?${qs}`, { headers: accessHeaders() });
+  return parse<StageList>(r);
 }
 
 /** Journal des gestes, le plus récent d'abord ; `actor` = une seule personne. */

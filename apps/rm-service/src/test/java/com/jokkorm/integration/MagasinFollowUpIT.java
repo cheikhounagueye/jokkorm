@@ -280,6 +280,41 @@ class MagasinFollowUpIT {
     }
 
     @Test
+    @DisplayName("Chaque tuile montre ses boîtes : autant que son compteur, avec l'adresse, la recherche et les pages")
+    void boxesByStage() {
+        Scene s = scene();
+        Map<BoxStage, Long> counts = as(() -> followUp.summary()).stages().stream()
+            .collect(Collectors.toMap(StageCount::stage, StageCount::count));
+        for (BoxStage stage : BoxStage.values()) {
+            var list = as(() -> followUp.boxes(stage, null, 0, 50));
+            assertThat(list.total()).as(stage.name()).isEqualTo(counts.get(stage));
+            assertThat(list.boxes()).as(stage.name()).hasSize(counts.get(stage).intValue())
+                .allSatisfy(p -> assertThat(p.box().stage()).isEqualTo(stage));
+        }
+
+        var shelved = as(() -> followUp.boxes(BoxStage.SHELVED, null, 0, 50)).boxes();
+        assertThat(shelved).extracting(p -> p.box().id()).containsExactly(s.shelved().id());
+        assertThat(shelved.get(0).box().positionPath()).endsWith("T01/1/01");
+        assertThat(shelved.get(0).box().by()).isEqualTo("it");
+        assertThat(shelved.get(0).nextAction()).isNull();
+
+        var loaned = as(() -> followUp.boxes(BoxStage.ON_LOAN, "awa", 0, 50)).boxes();
+        assertThat(loaned).extracting(p -> p.box().id()).containsExactly(s.loaned().id());
+        assertThat(loaned.get(0).box().loanBorrower()).isEqualTo("Awa Diop");
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "T01/1", 0, 50)).total()).isEqualTo(1);
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "introuvable", 0, 50)).boxes()).isEmpty();
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "100%_", 0, 50)).boxes()).isEmpty();
+
+        var first = as(() -> followUp.boxes(BoxStage.ARRIVED, null, 0, 1));
+        var second = as(() -> followUp.boxes(BoxStage.ARRIVED, null, 1, 1));
+        assertThat(first.total()).isEqualTo(2);
+        assertThat(first.boxes()).hasSize(1);
+        assertThat(second.boxes()).hasSize(1);
+        assertThat(List.of(first.boxes().get(0).box().id(), second.boxes().get(0).box().id()))
+            .containsExactlyInAnyOrder(s.arrived().id(), s.reReceived().id());
+    }
+
+    @Test
     @DisplayName("Frise : un dossier mis dans la boîte sans mouvement (données reprises) est dit, pour que les comptes concordent")
     void untracedRecords() {
         Scene s = scene();
