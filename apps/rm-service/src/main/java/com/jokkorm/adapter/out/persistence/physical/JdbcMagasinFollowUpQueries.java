@@ -221,6 +221,17 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
         return jdbc.query(sql, JdbcMagasinFollowUpQueries::gesture, params.toArray());
     }
 
+    @Override
+    public Untraced untraced(TenantId tenant, UUID containerId) {
+        return jdbc.queryForObject("""
+            SELECT count(*)::int AS n, (array_agg(r.cote::text ORDER BY r.cote))[1:5] AS cotes
+            FROM physical_archive_record r
+            WHERE r.tenant_id = ? AND r.container_id = ?
+              AND NOT EXISTS (SELECT 1 FROM physical_movement m
+                              WHERE m.tenant_id = r.tenant_id AND m.record_id = r.id AND m.container_id = r.container_id)
+            """, (rs, row) -> new Untraced(rs.getInt("n"), cotes(rs.getArray("cotes"))), tenant.value(), containerId);
+    }
+
     private static void filters(StringBuilder sql, List<Object> params, String ts, String actorCol, String containerCol,
                                 Instant since, String actor, UUID containerId) {
         if (since != null) {
@@ -264,7 +275,11 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
             case "MOVE_RELOCATE" -> { kind = GestureKind.TRANSFERRED_IN; detail = meta.get("from"); }
             case "MOVE_OUT" -> { kind = GestureKind.TRANSFERRED_OUT; detail = meta.get("container"); }
             case "CONTAINER_BATCH_CREATED" -> { kind = GestureKind.CREATED; detail = meta.get("reference"); }
-            case "CONTAINER_BATCH_PRINTED" -> kind = GestureKind.BATCH_PRINTED;
+            case "CONTAINER_BATCH_PRINTED" -> {
+                kind = GestureKind.BATCH_PRINTED;
+                String size = meta.get("containers");
+                detail = size == null ? "Toutes les boîtes du lot" : "Les " + size + " boîtes du lot";
+            }
             default -> throw new IllegalStateException("Geste inattendu : " + raw);
         }
         return new Gesture(instant(rs, "ts"), rs.getString("actor"), kind, rs.getObject("container_id", UUID.class),

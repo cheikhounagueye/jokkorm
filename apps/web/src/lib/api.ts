@@ -1338,7 +1338,9 @@ export interface FollowUpSummary {
 export type GestureKind =
   | "CREATED" | "BATCH_PRINTED" | "RECEIVED" | "PLACED" | "MOVED" | "REMOVED" | "FORMAT_CHANGED"
   | "FILLED" | "TRANSFERRED_IN" | "TRANSFERRED_OUT"
-  | "LOAN_REQUESTED" | "LOAN_OUT" | "LOAN_RETURNED" | "LOAN_CANCELLED";
+  | "LOAN_REQUESTED" | "LOAN_OUT" | "LOAN_RETURNED" | "LOAN_CANCELLED"
+  /** Frise d'une boîte seulement : dossiers présents sans geste d'entrée (date et auteur inconnus). */
+  | "UNTRACED";
 
 export interface Gesture {
   at: string;

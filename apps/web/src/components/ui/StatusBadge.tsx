@@ -69,6 +69,7 @@ export const GESTURE: Record<GestureKind, { label: string; icon: IconName; tone:
   LOAN_OUT:        { label: "Sortie en prêt",               icon: "loans",        tone: "brand" },
   LOAN_RETURNED:   { label: "Retour de prêt",               icon: "returned",     tone: "success" },
   LOAN_CANCELLED:  { label: "Prêt annulé",                  icon: "blocked",      tone: "slate" },
+  UNTRACED:        { label: "Dossiers entrés sans trace",   icon: "info",         tone: "slate" },
 };
 
 export const BATCH_STATUS: Record<BatchStatus, Meta> = {

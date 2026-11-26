@@ -278,4 +278,28 @@ class MagasinFollowUpIT {
         var prep = as(() -> followUp.box(s.prep().id()));
         assertThat(prep.gestures()).extracting(Gesture::kind).containsExactly(GestureKind.FILLED, GestureKind.CREATED);
     }
+
+    @Test
+    @DisplayName("Frise : un dossier mis dans la boîte sans mouvement (données reprises) est dit, pour que les comptes concordent")
+    void untracedRecords() {
+        Scene s = scene();
+        String cote = "SUIVI/REPRIS/1";
+        as(() -> records.save(PhysicalArchiveRecord.register(tenant, Cote.of(cote), Instant.now())));
+        jdbc.update("UPDATE physical_archive_record SET container_id = ? WHERE tenant_id = ? AND cote = ?",
+            s.prep().id(), tenant.value(), cote);
+
+        var prep = as(() -> followUp.box(s.prep().id()));
+        assertThat(prep.box().recordCount()).isEqualTo(3);
+        assertThat(prep.gestures()).extracting(Gesture::kind)
+            .containsExactly(GestureKind.FILLED, GestureKind.UNTRACED, GestureKind.CREATED);
+        Gesture untraced = prep.gestures().get(1);
+        assertThat(untraced.at()).isNull();
+        assertThat(untraced.recordCount()).isEqualTo(1);
+        assertThat(untraced.cotes()).containsExactly(cote);
+        assertThat(prep.gestures().stream().mapToInt(Gesture::recordCount).sum()).isEqualTo(3);
+
+        // Une boîte dont tous les dossiers sont entrés par un geste n'a pas cette ligne.
+        var arrived = as(() -> followUp.box(s.arrived().id()));
+        assertThat(arrived.gestures()).extracting(Gesture::kind).doesNotContain(GestureKind.UNTRACED);
+    }
 }

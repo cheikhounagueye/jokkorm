@@ -352,7 +352,10 @@ function BoxPanel({ id, onClose }: { id: string; onClose: () => void }) {
               {v.chainIntact ? <Icons.verify size={16} /> : <Icons.error size={16} />}
               {v.chainIntact ? "Chaîne d'audit de la boîte vérifiée : intacte" : "Chaîne d'audit de la boîte rompue : à signaler"}
             </div>
-            <h3 style={{ ...sectionTitle, margin: "18px 0 10px" }}>Frise de vie · {v.gestures.length} gestes</h3>
+            <h3 style={{ ...sectionTitle, margin: "18px 0 2px" }}>Frise de vie · {v.gestures.length} gestes</h3>
+            <p style={{ fontSize: 12, color: "var(--text-tertiary)", margin: "0 0 10px" }}>
+              Le plus récent en haut, la création en bas : se lit de bas en haut.
+            </p>
             <ol style={{ listStyle: "none", margin: 0, padding: 0, borderLeft: "2px solid var(--border-subtle)" }}>
               {v.gestures.map((g, i) => {
                 const meta = GESTURE[g.kind];
@@ -363,7 +366,9 @@ function BoxPanel({ id, onClose }: { id: string; onClose: () => void }) {
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{meta.label}</div>
                     {detail && <div style={{ fontSize: 13, color: "var(--text-secondary)" }} title={gestureCotes(g) || undefined}>{detail}</div>}
                     {g.cotes.length > 0 && <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>{gestureCotes(g)}</div>}
-                    <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>{when(g.at)}{g.actor ? ` · ${g.actor}` : ""}</div>
+                    <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
+                      {g.at ? when(g.at) : "Date et auteur inconnus"}{g.actor ? ` · ${g.actor}` : ""}
+                    </div>
                   </li>
                 );
               })}

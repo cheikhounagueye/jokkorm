@@ -629,7 +629,7 @@ function IdentifiedCard({ s }: { s: ScanResponse }) {
 function BoxCard({ s }: { s: ScanResponse }) {
   const c = s.container!;
   const f = useQuery({ queryKey: ["box-follow-up", c.id], queryFn: () => getBoxFollowUp(c.id), retry: false });
-  const last = f.data?.gestures[0];
+  const last = f.data?.gestures.find((g) => g.at);
   return (
     <section style={{ padding: "10px 12px 0" }}>
       <div style={cardStyle}>

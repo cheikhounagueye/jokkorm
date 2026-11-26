@@ -62,6 +62,7 @@ export function gestureDetail(g: Gesture): string {
     case "LOAN_CANCELLED": return g.detail ? `Emprunteur : ${g.detail}` : "";
     case "CREATED": return g.detail ? `Lot « ${g.detail} »` : "";
     case "BATCH_PRINTED": return g.detail ?? "";
+    case "UNTRACED": return `${files(g.recordCount)} déjà dans la boîte, sans geste enregistré (données reprises)`;
   }
 }
 

@@ -56,8 +56,16 @@ public interface MagasinFollowUpQueries {
         TRANSFERRED_IN,
         /** Des dossiers transférés hors de la boîte (vu depuis la boîte d'origine). */
         TRANSFERRED_OUT,
-        LOAN_REQUESTED, LOAN_OUT, LOAN_RETURNED, LOAN_CANCELLED
+        LOAN_REQUESTED, LOAN_OUT, LOAN_RETURNED, LOAN_CANCELLED,
+        /**
+         * Frise d'une boîte seulement : des dossiers sont dans la boîte sans aucun mouvement qui les y fasse
+         * entrer (données reprises ou mises en boîte hors de JokkoRM). Date et auteur inconnus.
+         */
+        UNTRACED
     }
+
+    /** Les dossiers d'une boîte entrés sans trace : combien, et leurs premières cotes. */
+    record Untraced(int count, List<String> cotes) {}
 
     /**
      * Un geste du journal. {@code fromPath}/{@code toPath} : chemins d'emplacement ; pour un transfert de
@@ -85,4 +93,7 @@ public interface MagasinFollowUpQueries {
      *                comprend aussi sa création, son lot et les dossiers qui en sont sortis
      */
     List<Gesture> gestures(TenantId tenant, Instant since, String actor, UUID containerId, int limit);
+
+    /** Les dossiers présents dans la boîte qu'aucun mouvement n'y a fait entrer. */
+    Untraced untraced(TenantId tenant, UUID containerId);
 }

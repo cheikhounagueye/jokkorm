@@ -72,7 +72,12 @@ dossiers). Étude « de la mise en boîte au rayon, et retour », décisions T1 
   et même seuil que l'alerte des 14 jours.
 - **Journal des gestes** : arrivées, placements, déplacements, retraits, formats, dossiers mis en
   boîte ou transférés (regroupés par minute et par personne), prêts ; par période, par personne, par
-  geste ; export tableur. **Frise d'une boîte** : toute sa vie, avec l'état de sa chaîne d'audit.
+  geste ; export tableur. **Frise d'une boîte** : toute sa vie, avec l'état de sa chaîne d'audit ;
+  le plus récent en haut, elle se lit de bas en haut. Les impressions du lot qui se suivent tiennent
+  sur une ligne, **à la date de la première** (depuis quand la boîte a son étiquette), avec le nombre
+  de réimpressions. Des dossiers présents sans aucun geste d'entrée (données reprises, mise en boîte
+  hors de JokkoRM) ont leur ligne « entrés sans trace », date et auteur inconnus : la frise compte
+  autant de dossiers que la boîte.
 - **Écran** : menu Gestion › Suivi du magasin (compteur des boîtes à terminer) ; tuile « Boîtes à
   terminer » de l'accueil de l'archiviste.
 - **Téléphone** : « À terminer » (les miennes d'abord ; toucher une boîte choisit Placer, le scan reste

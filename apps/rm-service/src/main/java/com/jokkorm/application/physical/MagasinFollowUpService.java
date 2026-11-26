@@ -9,6 +9,7 @@ import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxStatus;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.GestureKind;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.StageCount;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.Untraced;
 import com.jokkorm.domain.physical.PhysicalContainer;
 import com.jokkorm.domain.physical.PhysicalContainerRepository;
 import java.time.Clock;
@@ -101,13 +102,24 @@ public class MagasinFollowUpService {
             gestures.add(new Gesture(c.createdAt(), null, GestureKind.CREATED, c.id(), c.barcode(),
                 c.label(), null, null, 0, List.of(), null));
         }
+        // Des dossiers sans geste d'entrée : la frise le dit, pour que son compte égale celui de la boîte.
+        // Date inconnue : juste au-dessus de la création, le seul point sûr.
+        Untraced untraced = queries.untraced(tenant, containerId);
+        if (untraced.count() > 0) {
+            int created = 0;
+            while (created < gestures.size() && gestures.get(created).kind() != GestureKind.CREATED) created++;
+            gestures.add(created, new Gesture(null, null, GestureKind.UNTRACED, c.id(), c.barcode(), c.label(),
+                null, null, untraced.count(), untraced.cotes(), null));
+        }
         boolean intact = audit.verifyChain(tenant, AuditTargetType.CONTAINER, containerId) < 0;
         return new BoxView(status, late, nextAction(status, late), c.createdAt(), gestures, intact);
     }
 
     /**
-     * Réimpressions du lot à la suite l'une de l'autre : une seule ligne dans la frise (la plus récente),
-     * avec leur nombre. Chaque impression reste dans la chaîne d'audit du lot.
+     * Impressions du lot à la suite l'une de l'autre : une seule ligne dans la frise, à la date de la
+     * <b>première</b> (c'est elle qui dit depuis quand la boîte a son étiquette), avec le nombre de
+     * réimpressions qui ont suivi. Chaque impression reste dans la chaîne d'audit du lot.
+     * La liste reçue est du plus récent au plus ancien.
      */
     static List<Gesture> collapseReprints(List<Gesture> gestures) {
         List<Gesture> out = new ArrayList<>();
@@ -119,12 +131,30 @@ public class MagasinFollowUpService {
                 && gestures.get(j).kind() == GestureKind.BATCH_PRINTED) {
                 j++;
             }
-            int n = j - i;
-            out.add(n == 1 ? g : new Gesture(g.at(), g.actor(), g.kind(), g.containerId(), g.barcode(), g.label(),
-                g.fromPath(), g.toPath(), g.recordCount(), g.cotes(), n + " impressions à la suite"));
+            int reprints = j - i - 1;
+            if (reprints == 0) {
+                out.add(g);
+            } else {
+                Gesture first = gestures.get(j - 1);
+                String then = "puis " + reprints + " réimpression" + (reprints > 1 ? "s" : "") + " "
+                    + span(Duration.between(first.at(), g.at()));
+                String detail = first.detail() == null ? capitalize(then) : first.detail() + " ; " + then;
+                out.add(new Gesture(first.at(), first.actor(), first.kind(), first.containerId(), first.barcode(),
+                    first.label(), first.fromPath(), first.toPath(), first.recordCount(), first.cotes(), detail));
+            }
             i = j;
         }
         return out;
+    }
+
+    /** « dans la même minute », « en 2 min », « en 5 h », « sur 3 jours ». */
+    static String span(Duration d) {
+        long minutes = d.toMinutes();
+        if (minutes < 1) return "dans la même minute";
+        if (minutes < 60) return "en " + minutes + " min";
+        long hours = d.toHours();
+        if (hours < 48) return "en " + hours + " h";
+        return "sur " + d.toDays() + " jours";
     }
 
     private Instant threshold(Instant now) {
