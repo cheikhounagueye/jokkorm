@@ -1,14 +1,16 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveBoxIso } from "@/components/illustrations/ArchiveBoxIso";
-import { Button, CONTAINER_STATE, IconTile, StatusBadge } from "@/components/ui";
+import { BOX_STAGE, Button, CONTAINER_STATE, GESTURE, IconTile, StatusBadge } from "@/components/ui";
 import {
-  currentTenant, getCurrentActor, getCurrentRole, listDevTenants, placeFromScan, problemOf, problemSlug,
-  recordArrival, removeFromShelf, scanCode, type ScanResponse,
+  currentTenant, getBoxFollowUp, getCurrentActor, getCurrentRole, getFollowUp, getJournal, listDevTenants,
+  placeFromScan, problemOf, problemSlug, recordArrival, removeFromShelf, scanCode,
+  type FollowUpPending, type ScanResponse,
 } from "@/lib/api";
 import { Icons } from "@/lib/icons";
+import { boxName as stageBoxName, gestureDetail, shortPath, when } from "../magasin/_components/followUp";
 import { BOX_FINISH } from "../magasin/_components/kinds";
 import { beepDone, beepError, beepScan, unlockAudio } from "./_components/feedback";
 import { GESTURES, INSTRUCTION, STEP_LABEL, gestureOf, type Gesture } from "./_components/gestures";
@@ -30,7 +32,24 @@ type Notice = {
   fix?: { containerId: string; positionId: string; address: string };
 };
 
-type LogEntry = { at: Date; gesture: Gesture; title: string; detail: string };
+/**
+ * Ce que le téléphone garde pour lui : les tentatives qui n'ont rien changé (refus, « déjà
+ * pointée »). Elles n'entrent pas dans la chaîne d'audit ; les vrais gestes viennent du serveur.
+ */
+type LocalEntry = { at: string; gesture: Gesture; title: string; detail: string; refused: boolean };
+
+const localKey = (tenant: string, actor: string) => `jokkorm.terrain.tentatives.${tenant}.${actor}`;
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+
+function loadLocal(tenant: string, actor: string): LocalEntry[] {
+  try {
+    const all = JSON.parse(localStorage.getItem(localKey(tenant, actor)) ?? "[]") as LocalEntry[];
+    const today = startOfToday().getTime();
+    return all.filter((e) => new Date(e.at).getTime() >= today);
+  } catch {
+    return [];
+  }
+}
 
 const boxName = (s: ScanResponse) => s.container?.label || s.container?.barcode || s.code;
 const hhmm = (d: Date) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
@@ -59,7 +78,8 @@ export default function TerrainPage() {
   const busyRef = useRef(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [identified, setIdentified] = useState<ScanResponse | null>(null);
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [log, setLog] = useState<LocalEntry[]>([]);
+  const qc = useQueryClient();
   const [flash, setFlash] = useState<"ok" | "ko" | null>(null);
   const [manual, setManual] = useState("");
   const [showManual, setShowManual] = useState(false);
@@ -77,8 +97,56 @@ export default function TerrainPage() {
     const role = getCurrentRole();
     const actor = getCurrentActor();
     setWho({ tenant: currentTenant(), actor });
+    setLog(actor ? loadLocal(currentTenant(), actor) : []);
     if (!MAGASIN_ROLES.includes(role) || !actor) setSettings("forced");
   }, [settings]);
+
+  // Ce qui reste à terminer et mes gestes du jour : lus sur le serveur, ils survivent au rechargement
+  // et au changement de téléphone, et sont les mêmes que dans le suivi du magasin à l'écran.
+  const ready = !!who?.actor && settings === "closed";
+  const followUp = useQuery({ queryKey: ["follow-up"], queryFn: getFollowUp, enabled: ready,
+    refetchInterval: 30_000, retry: false });
+  const myDay = useQuery({
+    queryKey: ["journal", "terrain-today", who?.tenant, who?.actor],
+    queryFn: () => getJournal(startOfToday(), who!.actor, 30),
+    enabled: ready, refetchInterval: 30_000, retry: false,
+  });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["follow-up"] });
+    void qc.invalidateQueries({ queryKey: ["journal"] });
+    void qc.invalidateQueries({ queryKey: ["box-follow-up"] });
+  };
+  const remember = (entry: Omit<LocalEntry, "at">) => {
+    if (!who?.actor) return;
+    setLog((l) => {
+      const next = [{ ...entry, at: new Date().toISOString() }, ...l].slice(0, 30);
+      try { localStorage.setItem(localKey(who.tenant, who.actor), JSON.stringify(next)); } catch { /* plein : tant pis */ }
+      return next;
+    });
+  };
+
+  /** À terminer : les miennes d'abord, puis les plus anciennes. */
+  const toFinish = useMemo(() => {
+    const all = followUp.data?.toFinish ?? [];
+    return [...all.filter((p) => p.box.by === who?.actor), ...all.filter((p) => p.box.by !== who?.actor)];
+  }, [followUp.data, who?.actor]);
+  const [showAllToFinish, setShowAllToFinish] = useState(false);
+
+  /** Mes gestes du jour (serveur) et mes tentatives sans effet (ce téléphone), du plus récent au plus ancien. */
+  const myLog = useMemo(() => {
+    type Row = { at: string; key: string; icon: Parameters<typeof IconTile>[0]["name"];
+      tone: Parameters<typeof IconTile>[0]["tone"]; title: string; detail: string; quiet: boolean };
+    const rows: Row[] = (myDay.data ?? []).map((g, i) => ({
+      at: g.at, key: `s${i}`, icon: GESTURE[g.kind].icon, tone: GESTURE[g.kind].tone,
+      title: stageBoxName(g.label, g.barcode), detail: `${GESTURE[g.kind].label}${gestureDetail(g) ? ` · ${gestureDetail(g)}` : ""}`,
+      quiet: false,
+    }));
+    log.forEach((e, i) => rows.push({
+      at: e.at, key: `l${i}`, icon: gestureOf(e.gesture).icon, tone: e.refused ? "danger" : "slate",
+      title: e.title, detail: `${gestureOf(e.gesture).label} · ${e.detail}`, quiet: true,
+    }));
+    return rows.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
+  }, [myDay.data, log]);
 
   const def = gestureOf(gesture);
   const expect = def.steps[Math.min(scans.length, def.steps.length - 1)];
@@ -89,9 +157,11 @@ export default function TerrainPage() {
   };
   const fail = (n: Notice) => { beepError(); pulse("ko"); setNotice(n); };
   const accept = () => { beepScan(); pulse("ok"); };
-  const done = (entry: Omit<LogEntry, "at">, n: Notice) => {
+  /** Geste terminé. {@code changed} = faux quand rien n'a changé (déjà pointée…) : gardé sur ce téléphone seulement. */
+  const done = (entry: { gesture: Gesture; title: string; detail: string }, n: Notice, changed: boolean) => {
     beepDone(); pulse("ok"); setNotice(n);
-    setLog((l) => [{ ...entry, at: new Date() }, ...l].slice(0, 12));
+    if (!changed) remember({ ...entry, refused: false });
+    refresh();
     setScans([]);
   };
 
@@ -103,30 +173,31 @@ export default function TerrainPage() {
         const r = await recordArrival(box.code);
         if (r.alreadyReceived) {
           done({ gesture, title: boxName(box), detail: "déjà pointée" }, { tone: "info", title: "Déjà pointée",
-            text: `Reçue le ${dayTime(r.container.receivedAt!)} par ${r.container.receivedBy}. Rien de changé.` });
+            text: `Reçue le ${dayTime(r.container.receivedAt!)} par ${r.container.receivedBy}. Rien de changé.` }, false);
         } else {
           done({ gesture, title: boxName(box), detail: "arrivée en zone tampon" }, { tone: "success",
-            title: "Arrivée pointée", text: `${boxName(box)} est en zone tampon, à ranger.` });
+            title: "Arrivée pointée", text: `${boxName(box)} est en zone tampon, à ranger.` }, true);
         }
       } else if (gesture === "place") {
         const pos = all[1].position!;
         if (box.container!.positionId === pos.id) {
           done({ gesture, title: boxName(box), detail: "déjà à sa place" }, { tone: "info",
-            title: "Déjà à cet emplacement", text: pos.address });
+            title: "Déjà à cet emplacement", text: pos.address }, false);
           return;
         }
         await placeFromScan(box.container!.id, pos.id);
-        done({ gesture, title: boxName(box), detail: pos.address }, { tone: "success", title: "Rangée", text: pos.address });
+        done({ gesture, title: boxName(box), detail: pos.address }, { tone: "success", title: "Rangée", text: pos.address }, true);
       } else if (gesture === "remove") {
         const pos = all[1].position!;
         await removeFromShelf(box.container!.id, pos.id);
         done({ gesture, title: boxName(box), detail: `retirée de ${pos.address}` }, { tone: "success",
-          title: "Retirée de sa tablette", text: `${boxName(box)} est en zone tampon. Sa place est libre.` });
+          title: "Retirée de sa tablette", text: `${boxName(box)} est en zone tampon. Sa place est libre.` }, true);
       }
     } catch (e) {
       const slug = problemSlug(e);
       const p = problemOf(e);
       const pos = all[1]?.position;
+      remember({ gesture, title: boxName(box), detail: `refusé : ${(e as Error).message}`, refused: true });
       fail({
         tone: "danger",
         title: slug === "forbidden-role" ? "Geste réservé aux archivistes" : "Refusé",
@@ -218,6 +289,23 @@ export default function TerrainPage() {
     setGesture(g); setScans([]); setNotice(null); setIdentified(null);
   };
 
+  /** Reprendre une boîte à terminer : on choisit le geste, le scan reste la preuve qu'on la tient. */
+  const resume = (p: FollowUpPending) => {
+    unlockAudio();
+    const name = stageBoxName(p.box.label, p.box.barcode);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (p.box.stage === "ON_LOAN") {
+      setGesture("identify"); setScans([]); setIdentified(null);
+      setNotice({ tone: "info", title: name, text: p.nextAction ?? undefined });
+      return;
+    }
+    setGesture("place"); setScans([]); setIdentified(null);
+    setNotice({ tone: "info", title: `Placer ${name}`,
+      text: `Scanne la boîte ${name}, puis l'emplacement.`
+        + (p.box.stage === "REMOVED" && p.box.fromPath ? ` Elle était sur ${shortPath(p.box.fromPath)}.` : "")
+        + (p.box.stage === "ARRIVED" && p.box.recordCount === 0 ? " Ses dossiers ne sont pas encore déclarés dans JokkoRM." : "") });
+  };
+
   const placeHere = async (fix: NonNullable<Notice["fix"]>) => {
     unlockAudio();
     setBusy(true); busyRef.current = true;
@@ -225,7 +313,7 @@ export default function TerrainPage() {
       await placeFromScan(fix.containerId, fix.positionId);
       setScans([]);
       done({ gesture: "place", title: "Correction", detail: "rangée là où elle était vraiment" },
-        { tone: "success", title: "Corrigé : rangée ici", text: "L'adresse enregistrée est maintenant celle de cet emplacement." });
+        { tone: "success", title: "Corrigé : rangée ici", text: "L'adresse enregistrée est maintenant celle de cet emplacement." }, true);
     } catch (e) {
       fail({ tone: "danger", title: "Refusé", text: (e as Error).message });
     } finally {
@@ -453,31 +541,57 @@ export default function TerrainPage() {
           )}
         </section>
 
-        {/* Journal du téléphone */}
-        {log.length > 0 && (
-          <section style={{ padding: "14px 12px 0" }}>
-            <h2 style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em",
-              color: "var(--text-tertiary)", margin: "0 4px 6px" }}>Sur ce téléphone</h2>
-            <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
-              {log.map((l, i) => {
-                const g = gestureOf(l.gesture);
-                return (
-                  <li key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px",
-                    borderRadius: 12, background: "var(--surface-card)", border: "1px solid var(--border-subtle)" }}>
-                    <IconTile name={g.icon} tone={g.tone} size={28} variant="soft" />
+        {/* À terminer : ce qui attend un geste, les miennes d'abord (suivi du magasin, lot S1) */}
+        {toFinish.length > 0 && (
+          <section id="a-terminer" style={{ padding: "14px 12px 0" }}>
+            <h2 style={listTitle}>À terminer · {toFinish.length}</h2>
+            <ul style={listStyle}>
+              {(showAllToFinish ? toFinish : toFinish.slice(0, 5)).map((p) => (
+                <li key={p.box.id}>
+                  <button type="button" onClick={() => resume(p)} style={{ ...rowStyle, width: "100%", textAlign: "left",
+                    borderColor: p.overdue ? "var(--warning-500)" : "var(--border-subtle)", cursor: "pointer" }}>
+                    <IconTile name={BOX_STAGE[p.box.stage].icon} tone={p.overdue ? "warning" : "info"} size={28} variant="soft" />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {l.title}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {g.label} · {l.detail}
+                      <div style={ellipsis(13, 600)}>{stageBoxName(p.box.label, p.box.barcode)}</div>
+                      <div style={{ ...ellipsis(12, 400), color: "var(--text-secondary)" }}>
+                        {BOX_STAGE[p.box.stage].label}
+                        {p.box.stage === "REMOVED" && p.box.fromPath ? ` de ${shortPath(p.box.fromPath)}` : ""}
+                        {p.box.by ? ` · ${p.box.by === who?.actor ? "par vous" : p.box.by}` : ""}
+                        {p.overdue ? " · en retard" : ""}
                       </div>
                     </div>
-                    <span style={{ fontSize: 12, color: "var(--text-tertiary)", fontVariantNumeric: "tabular-nums" }}>{hhmm(l.at)}</span>
-                  </li>
-                );
-              })}
+                    <span style={timeStyle}>{p.box.stage === "ON_LOAN" ? "" : when(p.box.since)}</span>
+                  </button>
+                </li>
+              ))}
             </ul>
+            {toFinish.length > 5 && (
+              <button type="button" onClick={() => setShowAllToFinish(!showAllToFinish)} style={moreButton}>
+                {showAllToFinish ? "Moins" : `Voir les ${toFinish.length} boîtes`}
+              </button>
+            )}
+          </section>
+        )}
+
+        {/* Mes gestes du jour : serveur (ce que j'ai fait, ici ou à l'écran) + tentatives sans effet (ce téléphone) */}
+        {myLog.length > 0 && (
+          <section style={{ padding: "14px 12px 0" }}>
+            <h2 style={listTitle}>Mes gestes aujourd&apos;hui</h2>
+            <ul style={listStyle}>
+              {myLog.map((r) => (
+                <li key={r.key} style={{ ...rowStyle, opacity: r.quiet ? 0.7 : 1 }}>
+                  <IconTile name={r.icon} tone={r.tone} size={28} variant="soft" />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={ellipsis(13, 600)}>{r.title}</div>
+                    <div style={{ ...ellipsis(12, 400), color: "var(--text-secondary)" }}>{r.detail}</div>
+                  </div>
+                  <span style={timeStyle}>{hhmm(new Date(r.at))}</span>
+                </li>
+              ))}
+            </ul>
+            <p style={{ fontSize: 11, color: "var(--text-tertiary)", margin: "6px 4px 0" }}>
+              En gris : tentatives sans effet, gardées sur ce téléphone seulement.
+            </p>
           </section>
         )}
       </div>
@@ -508,7 +622,14 @@ function IdentifiedCard({ s }: { s: ScanResponse }) {
       </section>
     );
   }
+  return <BoxCard s={s} />;
+}
+
+/** Une boîte scannée : son état (le même mot qu'à l'écran), son dernier geste et ce qu'il reste à faire. */
+function BoxCard({ s }: { s: ScanResponse }) {
   const c = s.container!;
+  const f = useQuery({ queryKey: ["box-follow-up", c.id], queryFn: () => getBoxFollowUp(c.id), retry: false });
+  const last = f.data?.gestures[0];
   return (
     <section style={{ padding: "10px 12px 0" }}>
       <div style={cardStyle}>
@@ -516,7 +637,9 @@ function IdentifiedCard({ s }: { s: ScanResponse }) {
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span style={{ fontSize: 15, fontWeight: 700 }}>{c.label || c.barcode}</span>
-            <StatusBadge meta={CONTAINER_STATE[c.state]} size="sm" />
+            {f.data ? <StatusBadge meta={BOX_STAGE[f.data.box.stage]} size="sm" />
+              : <StatusBadge meta={CONTAINER_STATE[c.state]} size="sm" />}
+            {f.data?.overdue && <StatusBadge meta={{ label: "En retard", tone: "danger", icon: "alert" }} size="sm" />}
           </div>
           <code style={{ fontSize: 12, color: "var(--text-secondary)" }}>{c.barcode}</code>
           <div style={{ fontSize: 14, marginTop: 6, lineHeight: 1.4 }}>
@@ -526,6 +649,14 @@ function IdentifiedCard({ s }: { s: ScanResponse }) {
                   En zone tampon{c.receivedAt ? ` · reçue le ${dayTime(c.receivedAt)} par ${c.receivedBy}` : " · arrivée non pointée"}
                 </span>}
           </div>
+          {last && (
+            <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
+              Dernier geste : {GESTURE[last.kind].label} · {when(last.at)}{last.actor ? ` · ${last.actor}` : ""}
+            </div>
+          )}
+          {f.data?.nextAction && (
+            <div style={{ fontSize: 13, marginTop: 6, fontWeight: 600 }}>À faire : {f.data.nextAction}</div>
+          )}
         </div>
       </div>
     </section>
@@ -575,3 +706,20 @@ function roundButton(on: boolean): React.CSSProperties {
     display: "inline-flex", alignItems: "center", justifyContent: "center",
   };
 }
+
+const listTitle: React.CSSProperties = {
+  fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em",
+  color: "var(--text-tertiary)", margin: "0 4px 6px",
+};
+const listStyle: React.CSSProperties = { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 };
+const rowStyle: React.CSSProperties = {
+  display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 12,
+  background: "var(--surface-card)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)", font: "inherit",
+};
+const timeStyle: React.CSSProperties = { fontSize: 12, color: "var(--text-tertiary)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+const moreButton: React.CSSProperties = {
+  border: "none", background: "transparent", color: "var(--brand-500)", fontSize: 13, fontWeight: 600, padding: "8px 4px",
+};
+const ellipsis = (size: number, weight: number): React.CSSProperties => ({
+  fontSize: size, fontWeight: weight, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+});

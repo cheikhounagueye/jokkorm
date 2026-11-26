@@ -11,6 +11,9 @@ export { Segmented } from "./Segmented";
 export {
   ACCESS_STATUS,
   BATCH_STATUS,
+  BOX_STAGE,
+  BOX_STAGE_ORDER,
+  GESTURE,
   CONTAINER_STATE,
   LOAN_STATUS,
   REQUEST_TYPE,

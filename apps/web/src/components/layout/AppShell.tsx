@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { IconTile } from "@/components/ui/IconTile";
 import { useRole } from "@/app/demandes/_components/useRole";
-import { SESSION_STORAGE_KEYS, getImportSummary, getMasterWatch, listPendingConditioning } from "@/lib/api";
+import { SESSION_STORAGE_KEYS, getFollowUp, getImportSummary, getMasterWatch, listPendingConditioning } from "@/lib/api";
 import { Icons, type IconName } from "@/lib/icons";
 import { TopBar } from "./TopBar";
 
@@ -51,6 +51,17 @@ function PendingConditioningCount() {
   return <CountBadge n={staff ? q.data?.total ?? 0 : 0} label="dossier(s) à conditionner" color="var(--warning-500)" />;
 }
 
+/** Boîtes à terminer (arrivées, en préparation, retirées, prêts en retard) : suivi du magasin, lot S1. */
+function ToFinishCount() {
+  const role = useRole();
+  const staff = role === "ARCHIVIST" || role === "ARCHIVES_HEAD" || role === "AUDITOR";
+  const q = useQuery({ queryKey: ["follow-up"], queryFn: getFollowUp, refetchInterval: 60_000, retry: false,
+    enabled: staff });
+  const late = q.data?.toFinish.some((p) => p.overdue) ?? false;
+  return <CountBadge n={staff ? q.data?.toFinish.length ?? 0 : 0} label="boîte(s) à terminer"
+    color={late ? "var(--warning-500)" : "var(--brand-500)"} />;
+}
+
 function CountBadge({ n, label, color }: { n: number; label: string; color: string }) {
   if (n === 0) return null;
   return (
@@ -76,6 +87,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/a-importer",   label: "À importer",        icon: "inbox",       section: "Travail" },
   { href: "/signalements", label: "Signalements",     icon: "eyes",        section: "Travail" },
   { href: "/magasin",      label: "Salle d'archives", icon: "archiveRoom", section: "Gestion" },
+  { href: "/magasin/suivi", label: "Suivi du magasin", icon: "history",    section: "Gestion" },
   { href: "/magasin/conditionner", label: "À conditionner", icon: "conditioning", section: "Gestion" },
   { href: "/magasin/etiquette", label: "Étiquettes",  icon: "label",       section: "Gestion" },
   { href: "/magasin/visite", label: "Visite 3D",      icon: "virtualTour", section: "Gestion" },
@@ -179,6 +191,7 @@ function Sidebar() {
                   {item.href === "/signalements" && <OpenAlertsCount />}
                   {item.href === "/a-importer" && <PendingImportsCount />}
                   {item.href === "/magasin/conditionner" && <PendingConditioningCount />}
+                  {item.href === "/magasin/suivi" && <ToFinishCount />}
                 </Link>
               );
             })}

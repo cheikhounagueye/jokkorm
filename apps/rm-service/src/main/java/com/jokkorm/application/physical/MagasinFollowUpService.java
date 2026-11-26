@@ -1,0 +1,166 @@
+package com.jokkorm.application.physical;
+
+import com.jokkorm.application.audit.AuditChainService;
+import com.jokkorm.commons.tenancy.TenantContext;
+import com.jokkorm.commons.tenancy.TenantId;
+import com.jokkorm.domain.audit.AuditTargetType;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxStatus;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.GestureKind;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.StageCount;
+import com.jokkorm.domain.physical.PhysicalContainer;
+import com.jokkorm.domain.physical.PhysicalContainerRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Suivi du magasin (étude du 26 novembre 2026, lot S1) : où en sont les boîtes, ce qui reste à faire,
+ * qui a fait quoi. Lecture seule : tout vient de ce qui est déjà enregistré.
+ *
+ * <p>Le retard en zone tampon se compte comme l'alerte des 14 jours (pattern 12, règle 4) : depuis
+ * l'entrée dans la zone (création, arrivée ou retrait, le plus récent), même seuil réglable.
+ */
+@Service
+public class MagasinFollowUpService {
+
+    static final int TO_FINISH_LIMIT = 300;
+    static final int MAX_GESTURES = 1000;
+
+    /** Une boîte à terminer, avec ce qu'il reste à faire. */
+    public record Pending(BoxStatus box, boolean overdue, String nextAction) {}
+
+    /** Le tableau de bord : compteurs par état, et la liste à terminer. */
+    public record Summary(long thresholdDays, long total, List<StageCount> stages, List<Pending> toFinish,
+                          boolean truncated) {}
+
+    /** Une boîte : son état, sa frise de vie, et l'état de sa chaîne d'audit. */
+    public record BoxView(BoxStatus box, boolean overdue, String nextAction, Instant createdAt,
+                          List<Gesture> gestures, boolean chainIntact) {}
+
+    private final MagasinFollowUpQueries queries;
+    private final PhysicalContainerRepository containers;
+    private final AuditChainService audit;
+    private final Clock clock;
+    private final long alertDays;
+
+    public MagasinFollowUpService(
+        MagasinFollowUpQueries queries,
+        PhysicalContainerRepository containers,
+        AuditChainService audit,
+        Clock clock,
+        @Value("${jokkorm.physical.buffer-zone-alert-days:14}") long alertDays) {
+        this.queries = queries;
+        this.containers = containers;
+        this.audit = audit;
+        this.clock = clock;
+        this.alertDays = Math.max(0, alertDays);
+    }
+
+    @Transactional(readOnly = true)
+    public Summary summary() {
+        TenantId tenant = TenantContext.current();
+        Instant now = clock.instant();
+        Instant threshold = threshold(now);
+        List<StageCount> stages = List.copyOf(queries.countByStage(tenant, threshold, now).values());
+        long total = stages.stream().mapToLong(StageCount::count).sum();
+        List<BoxStatus> boxes = queries.toFinish(tenant, now, TO_FINISH_LIMIT + 1);
+        List<Pending> pending = new ArrayList<>();
+        for (BoxStatus b : boxes.subList(0, Math.min(boxes.size(), TO_FINISH_LIMIT))) {
+            pending.add(new Pending(b, overdue(b, threshold, now), nextAction(b, overdue(b, threshold, now))));
+        }
+        return new Summary(alertDays, total, stages, pending, boxes.size() > TO_FINISH_LIMIT);
+    }
+
+    /** Journal des gestes, le plus récent d'abord. {@code actor} null = tout le monde. */
+    @Transactional(readOnly = true)
+    public List<Gesture> journal(Instant since, String actor, int limit) {
+        String who = actor == null || actor.isBlank() ? null : actor.strip();
+        return queries.gestures(TenantContext.current(), since, who, null, clamp(limit));
+    }
+
+    @Transactional(readOnly = true)
+    public BoxView box(UUID containerId) {
+        TenantId tenant = TenantContext.current();
+        PhysicalContainer c = containers.findById(tenant, containerId)
+            .orElseThrow(() -> new PhysicalContainerNotFoundException("Boîte introuvable dans cet espace : " + containerId));
+        BoxStatus status = queries.status(tenant, containerId)
+            .orElseThrow(() -> new PhysicalContainerNotFoundException("Boîte introuvable dans cet espace : " + containerId));
+        Instant now = clock.instant();
+        boolean late = overdue(status, threshold(now), now);
+        List<Gesture> gestures = collapseReprints(queries.gestures(tenant, null, null, containerId, MAX_GESTURES));
+        // Une boîte créée seule n'a pas de trace de création : on la date d'après la boîte elle-même.
+        if (gestures.stream().noneMatch(g -> g.kind() == GestureKind.CREATED)) {
+            gestures.add(new Gesture(c.createdAt(), null, GestureKind.CREATED, c.id(), c.barcode(),
+                c.label(), null, null, 0, List.of(), null));
+        }
+        boolean intact = audit.verifyChain(tenant, AuditTargetType.CONTAINER, containerId) < 0;
+        return new BoxView(status, late, nextAction(status, late), c.createdAt(), gestures, intact);
+    }
+
+    /**
+     * Réimpressions du lot à la suite l'une de l'autre : une seule ligne dans la frise (la plus récente),
+     * avec leur nombre. Chaque impression reste dans la chaîne d'audit du lot.
+     */
+    static List<Gesture> collapseReprints(List<Gesture> gestures) {
+        List<Gesture> out = new ArrayList<>();
+        int i = 0;
+        while (i < gestures.size()) {
+            Gesture g = gestures.get(i);
+            int j = i + 1;
+            while (g.kind() == GestureKind.BATCH_PRINTED && j < gestures.size()
+                && gestures.get(j).kind() == GestureKind.BATCH_PRINTED) {
+                j++;
+            }
+            int n = j - i;
+            out.add(n == 1 ? g : new Gesture(g.at(), g.actor(), g.kind(), g.containerId(), g.barcode(), g.label(),
+                g.fromPath(), g.toPath(), g.recordCount(), g.cotes(), n + " impressions à la suite"));
+            i = j;
+        }
+        return out;
+    }
+
+    private Instant threshold(Instant now) {
+        return now.minus(Duration.ofDays(alertDays));
+    }
+
+    private static int clamp(int limit) {
+        return Math.max(1, Math.min(limit, MAX_GESTURES));
+    }
+
+    static boolean overdue(BoxStatus b, Instant threshold, Instant now) {
+        return switch (b.stage()) {
+            case REMOVED, ARRIVED, IN_PREPARATION -> b.since() != null && b.since().isBefore(threshold);
+            case ON_LOAN -> b.loanDue() != null && b.loanDue().isBefore(now);
+            default -> false;
+        };
+    }
+
+    /** Ce qu'il reste à faire, dit de la même façon à l'écran et sur le téléphone. */
+    static String nextAction(BoxStatus b, boolean overdue) {
+        String place = "la placer : la boîte, puis l'emplacement (2 scans)";
+        return switch (b.stage()) {
+            case ARRIVED -> b.recordCount() == 0
+                ? "Mettre ses dossiers en boîte (À conditionner), puis " + place + "."
+                : capitalize(place) + ".";
+            case IN_PREPARATION -> "Finir la mise en boîte, puis " + place + ".";
+            case REMOVED -> capitalize(place) + ".";
+            case ON_LOAN -> overdue
+                ? "Retour dépassé : relancer " + (b.loanBorrower() == null ? "l'emprunteur" : b.loanBorrower()) + "."
+                : "Chez " + (b.loanBorrower() == null ? "l'emprunteur" : b.loanBorrower()) + " ; rien à faire avant le retour.";
+            case LABELLED -> "Rien : en stock ou chez le service versant.";
+            case SHELVED, DESTROYED -> null;
+        };
+    }
+
+    private static String capitalize(String s) {
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+}

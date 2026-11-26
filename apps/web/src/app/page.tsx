@@ -14,7 +14,7 @@ import {
   type Tone,
 } from "@/components/ui";
 import {
-  getBufferZoneAlerts,
+  getFollowUp,
   getCurrentActor,
   getCurrentRole,
   listActiveLoans,
@@ -151,13 +151,15 @@ function ArchivistHome() {
   const toQualify = useQuery({ queryKey: ["toQualify"], queryFn: listToQualify });
   const toFulfill = useQuery({ queryKey: ["toFulfill"], queryFn: listToFulfill });
   const activeLoans = useQuery({ queryKey: ["loans-active"], queryFn: listActiveLoans });
-  const alerts = useQuery({ queryKey: ["buffer-alerts"], queryFn: getBufferZoneAlerts });
+  const followUp = useQuery({ queryKey: ["follow-up"], queryFn: getFollowUp });
 
   const qualCount = toQualify.data?.length ?? 0;
   const fulfillCount = toFulfill.data?.length ?? 0;
   const loansCount = activeLoans.data?.length ?? 0;
   const overdueCount = activeLoans.data?.filter((l) => l.overdue).length ?? 0;
-  const stale = alerts.data?.totalStaleContainers ?? 0;
+  // Suivi du magasin (lot S1) : boîtes à terminer, dont celles en retard (même seuil que l'alerte zone tampon).
+  const toFinish = followUp.data?.toFinish.length ?? 0;
+  const late = followUp.data?.toFinish.filter((p) => p.overdue).length ?? 0;
 
   return (
     <>
@@ -170,8 +172,10 @@ function ArchivistHome() {
           tone={overdueCount > 0 ? "danger" : "info"}
           delta={overdueCount > 0 ? { value: overdueCount, label: "en retard", positive: false } : undefined}
           href="/prets" />
-        <KpiCard label="Zone tampon" value={stale} icon="warning"
-          tone={stale > 0 ? "warning" : "neutral"} href="/magasin/lots" />
+        <KpiCard label="Boîtes à terminer" value={toFinish} icon="history"
+          tone={late > 0 ? "warning" : toFinish > 0 ? "brand" : "neutral"}
+          delta={late > 0 ? { value: late, label: "en retard", positive: false } : undefined}
+          href="/magasin/suivi" />
       </div>
       <div style={grid(2, 16, 0)}>
         <RequestFeed queryKey="toQualify" queryFn={listToQualify} title="File de qualification" href="/demandes/qualifier" empty="Rien à qualifier." />

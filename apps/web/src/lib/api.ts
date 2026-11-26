@@ -1300,6 +1300,88 @@ export async function downloadPositionLabelsPdf(nodeId: string, fileName: string
   URL.revokeObjectURL(url);
 }
 
+// ─── Suivi du magasin (étude du 26 novembre 2026, lot S1) ────────────────────
+
+/** Où en est une boîte ; testés dans cet ordre, le premier qui convient l'emporte (T1). */
+export type BoxStage =
+  | "DESTROYED" | "ON_LOAN" | "SHELVED" | "REMOVED" | "ARRIVED" | "IN_PREPARATION" | "LABELLED";
+
+export interface BoxStatus {
+  id: string;
+  barcode: string;
+  label: string | null;
+  state: ContainerState;
+  stage: BoxStage;
+  /** Entrée en zone tampon (création, arrivée ou retrait, le plus récent) ; pour un prêt, le retour prévu. */
+  since: string | null;
+  by: string | null;
+  /** Boîte retirée : chemin de l'emplacement quitté. */
+  fromPath: string | null;
+  recordCount: number;
+  positionId: string | null;
+  loanBorrower: string | null;
+  loanDue: string | null;
+}
+
+export interface StageCount { stage: BoxStage; count: number; overdue: number }
+
+export interface FollowUpPending { box: BoxStatus; overdue: boolean; nextAction: string | null }
+
+export interface FollowUpSummary {
+  thresholdDays: number;
+  total: number;
+  stages: StageCount[];
+  toFinish: FollowUpPending[];
+  truncated: boolean;
+}
+
+export type GestureKind =
+  | "CREATED" | "BATCH_PRINTED" | "RECEIVED" | "PLACED" | "MOVED" | "REMOVED" | "FORMAT_CHANGED"
+  | "FILLED" | "TRANSFERRED_IN" | "TRANSFERRED_OUT"
+  | "LOAN_REQUESTED" | "LOAN_OUT" | "LOAN_RETURNED" | "LOAN_CANCELLED";
+
+export interface Gesture {
+  at: string;
+  actor: string | null;
+  kind: GestureKind;
+  containerId: string | null;
+  barcode: string | null;
+  label: string | null;
+  fromPath: string | null;
+  toPath: string | null;
+  recordCount: number;
+  cotes: string[];
+  detail: string | null;
+}
+
+export interface BoxFollowUp {
+  box: BoxStatus;
+  overdue: boolean;
+  nextAction: string | null;
+  createdAt: string;
+  gestures: Gesture[];
+  chainIntact: boolean;
+}
+
+export async function getFollowUp(): Promise<FollowUpSummary> {
+  const r = await fetch(`${MAGASIN}/follow-up`, { headers: accessHeaders() });
+  return parse<FollowUpSummary>(r);
+}
+
+/** Journal des gestes, le plus récent d'abord ; `actor` = une seule personne. */
+export async function getJournal(since: Date | null, actor: string | null, limit = 300): Promise<Gesture[]> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (since) qs.set("since", since.toISOString());
+  if (actor) qs.set("actor", actor);
+  const r = await fetch(`${MAGASIN}/journal?${qs}`, { headers: accessHeaders() });
+  return parse<Gesture[]>(r);
+}
+
+export async function getBoxFollowUp(containerId: string): Promise<BoxFollowUp> {
+  const r = await fetch(`${MAGASIN}/containers/${containerId}/follow-up`, { headers: accessHeaders() });
+  return parse<BoxFollowUp>(r);
+}
+
 // ─── Boîtes : recherche ; conditionnement (étude du 24 novembre 2026, lot 1) ────
 
 /** Une boîte trouvée : adresse si rangée, en prêt ou non, nombre de dossiers dedans (jauge). */

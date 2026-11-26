@@ -57,6 +57,33 @@ l'impression au bon moment, une personne imprime et colle ; réimprimer redonne 
 6. **Droits** : les gestes sont réservés à l'archiviste et au responsable des archives
    (pattern 11) ; le code-barres d'une boîte ne se montre qu'au personnel des archives (pattern 08).
 
+## Suivi du magasin (lot S1, 2026-11-26)
+
+Un geste interrompu ne perd rien : rien n'est écrit avant le dernier scan, et l'état de chaque boîte
+est calculé à partir de ce qui est déjà enregistré (boîtes, prêts, chaîne d'audit, mouvements des
+dossiers). Étude « de la mise en boîte au rayon, et retour », décisions T1 et T2.
+
+- **Huit états** testés dans l'ordre, le premier qui convient l'emporte (la somme fait le total,
+  pattern 06) : détruite, en prêt (sorti), rangée, retirée (sans place, pas pointée depuis le
+  retrait), arrivée à ranger, en préparation (des dossiers, jamais pointée), étiquetée. « Hors rayon,
+  place gardée » viendra avec le motif au retrait (T3).
+- **À terminer** : boîtes arrivées, en préparation, retirées, et prêts en retard ; la plus ancienne
+  d'abord, avec qui, depuis quand, d'où, et la prochaine action. Retard en zone tampon : même calcul
+  et même seuil que l'alerte des 14 jours.
+- **Journal des gestes** : arrivées, placements, déplacements, retraits, formats, dossiers mis en
+  boîte ou transférés (regroupés par minute et par personne), prêts ; par période, par personne, par
+  geste ; export tableur. **Frise d'une boîte** : toute sa vie, avec l'état de sa chaîne d'audit.
+- **Écran** : menu Gestion › Suivi du magasin (compteur des boîtes à terminer) ; tuile « Boîtes à
+  terminer » de l'accueil de l'archiviste.
+- **Téléphone** : « À terminer » (les miennes d'abord ; toucher une boîte choisit Placer, le scan reste
+  la preuve) ; « Mes gestes aujourd'hui » lu sur le serveur, plus les tentatives sans effet (refus,
+  « déjà pointée ») gardées sur ce téléphone seulement, hors chaîne d'audit ; Identifier dit l'état,
+  le dernier geste et ce qu'il reste à faire.
+
+API (lecture seule, archiviste, responsable, auditeur) : `GET /api/v1/physical/magasin/follow-up`,
+`GET /api/v1/physical/magasin/journal?since=…&actor=…&limit=…`,
+`GET /api/v1/physical/magasin/containers/{id}/follow-up`.
+
 ## Le téléphone
 
 - Appli web installée sur l'écran d'accueil (« Magasin »), ouverte sur `/terrain`. Elle parle à
