@@ -19,6 +19,7 @@ import com.jokkorm.commons.role.UserRole;
 import com.jokkorm.commons.tenancy.TenantContext;
 import com.jokkorm.commons.tenancy.TenantId;
 import com.jokkorm.domain.physical.BoxStage;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxSort;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.GestureKind;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.StageCount;
@@ -286,32 +287,48 @@ class MagasinFollowUpIT {
         Map<BoxStage, Long> counts = as(() -> followUp.summary()).stages().stream()
             .collect(Collectors.toMap(StageCount::stage, StageCount::count));
         for (BoxStage stage : BoxStage.values()) {
-            var list = as(() -> followUp.boxes(stage, null, 0, 50));
+            var list = as(() -> followUp.boxes(stage, null, null, false, 0, 50));
             assertThat(list.total()).as(stage.name()).isEqualTo(counts.get(stage));
             assertThat(list.boxes()).as(stage.name()).hasSize(counts.get(stage).intValue())
                 .allSatisfy(p -> assertThat(p.box().stage()).isEqualTo(stage));
         }
 
-        var shelved = as(() -> followUp.boxes(BoxStage.SHELVED, null, 0, 50)).boxes();
+        var shelved = as(() -> followUp.boxes(BoxStage.SHELVED, null, null, false, 0, 50)).boxes();
         assertThat(shelved).extracting(p -> p.box().id()).containsExactly(s.shelved().id());
         assertThat(shelved.get(0).box().positionPath()).endsWith("T01/1/01");
         assertThat(shelved.get(0).box().by()).isEqualTo("it");
         assertThat(shelved.get(0).nextAction()).isNull();
 
-        var loaned = as(() -> followUp.boxes(BoxStage.ON_LOAN, "awa", 0, 50)).boxes();
+        var loaned = as(() -> followUp.boxes(BoxStage.ON_LOAN, "awa", null, false, 0, 50)).boxes();
         assertThat(loaned).extracting(p -> p.box().id()).containsExactly(s.loaned().id());
         assertThat(loaned.get(0).box().loanBorrower()).isEqualTo("Awa Diop");
-        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "T01/1", 0, 50)).total()).isEqualTo(1);
-        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "introuvable", 0, 50)).boxes()).isEmpty();
-        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "100%_", 0, 50)).boxes()).isEmpty();
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "T01/1", null, false, 0, 50)).total()).isEqualTo(1);
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "introuvable", null, false, 0, 50)).boxes()).isEmpty();
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "100%_", null, false, 0, 50)).boxes()).isEmpty();
 
-        var first = as(() -> followUp.boxes(BoxStage.ARRIVED, null, 0, 1));
-        var second = as(() -> followUp.boxes(BoxStage.ARRIVED, null, 1, 1));
+        var first = as(() -> followUp.boxes(BoxStage.ARRIVED, null, null, false, 0, 1));
+        var second = as(() -> followUp.boxes(BoxStage.ARRIVED, null, null, false, 1, 1));
         assertThat(first.total()).isEqualTo(2);
         assertThat(first.boxes()).hasSize(1);
         assertThat(second.boxes()).hasSize(1);
         assertThat(List.of(first.boxes().get(0).box().id(), second.boxes().get(0).box().id()))
             .containsExactlyInAnyOrder(s.arrived().id(), s.reReceived().id());
+
+        // Tri sur toute la liste, dans les deux sens ; la personne se cherche aussi.
+        Function<MagasinFollowUpService.StageList, List<UUID>> ids =
+            l -> l.boxes().stream().map(p -> p.box().id()).toList();
+        assertThat(ids.apply(as(() -> followUp.boxes(BoxStage.ARRIVED, null, BoxSort.BY, false, 0, 50))))
+            .containsExactly(s.arrived().id(), s.reReceived().id());                     // « awa » avant « it »
+        assertThat(ids.apply(as(() -> followUp.boxes(BoxStage.ARRIVED, null, BoxSort.BY, true, 0, 1))))
+            .containsExactly(s.reReceived().id());
+        assertThat(ids.apply(as(() -> followUp.boxes(BoxStage.ARRIVED, null, BoxSort.BOX, true, 0, 50))))
+            .containsExactly(s.reReceived().id(), s.arrived().id());                     // n° 5 avant n° 2
+        assertThat(ids.apply(as(() -> followUp.boxes(BoxStage.ARRIVED, "awa", null, false, 0, 50))))
+            .containsExactly(s.arrived().id());
+        assertThat(as(() -> followUp.boxes(BoxStage.REMOVED, null, BoxSort.WHERE, false, 0, 50)).boxes())
+            .extracting(p -> p.box().fromPath()).allSatisfy(f -> assertThat(f).endsWith("T01/2/01"));
+        assertThat(as(() -> followUp.boxes(BoxStage.SHELVED, "T01 · 1 · 01", BoxSort.RECORDS, true, 0, 50)).total())
+            .isEqualTo(1);
     }
 
     @Test

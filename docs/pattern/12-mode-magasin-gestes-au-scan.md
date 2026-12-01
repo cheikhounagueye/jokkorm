@@ -81,14 +81,16 @@ dossiers). Étude « de la mise en boîte au rayon, et retour », décisions T1 
 - **Écran** : menu Gestion › Suivi du magasin (compteur des boîtes à terminer) ; tuile « Boîtes à
   terminer » de l'accueil de l'archiviste. **Chaque tuile du parcours montre ses boîtes** (autant que
   son compteur, même calcul) : rangées par adresse, prêts par retour prévu avec la place gardée, zone
-  tampon la plus ancienne d'abord ; recherche (code, libellé, adresse, emprunteur), 50 par 50.
+  tampon la plus ancienne d'abord ; recherche (code, libellé, adresse telle qu'affichée, emprunteur,
+  personne), 50 par 50. **Toucher un titre de colonne trie** (boîte, depuis, par, où, dossiers ; état dans
+  « À terminer »), le toucher encore inverse ; le tri porte sur toute la liste, pas seulement la page.
 - **Téléphone** : « À terminer » (les miennes d'abord ; toucher une boîte choisit Placer, le scan reste
   la preuve) ; « Mes gestes aujourd'hui » lu sur le serveur, plus les tentatives sans effet (refus,
   « déjà pointée ») gardées sur ce téléphone seulement, hors chaîne d'audit ; Identifier dit l'état,
   le dernier geste et ce qu'il reste à faire.
 
 API (lecture seule, archiviste, responsable, auditeur) : `GET /api/v1/physical/magasin/follow-up`,
-`GET /api/v1/physical/magasin/boxes?stage=…&q=…&offset=…&limit=…`,
+`GET /api/v1/physical/magasin/boxes?stage=…&q=…&sort=BOX|SINCE|BY|WHERE|RECORDS&desc=…&offset=…&limit=…`,
 `GET /api/v1/physical/magasin/journal?since=…&actor=…&limit=…`,
 `GET /api/v1/physical/magasin/containers/{id}/follow-up`.
 

@@ -37,12 +37,28 @@ public interface MagasinFollowUpQueries {
     /** Une page de boîtes d'un état, et combien il y en a en tout. */
     record BoxPage(long total, List<BoxStatus> boxes) {}
 
+    /** Les colonnes d'une liste de boîtes qu'on peut trier. */
+    enum BoxSort {
+        /** Le libellé (ou le code). */
+        BOX,
+        /** Depuis quand ; pour un prêt, le retour prévu. */
+        SINCE,
+        /** Qui a fait le dernier geste. */
+        BY,
+        /** L'adresse ; pour un prêt, l'emprunteur ; pour une boîte retirée, la place quittée. */
+        WHERE,
+        /** Le nombre de dossiers. */
+        RECORDS
+    }
+
     /**
-     * Les boîtes d'un état, page par page. {@code query} cherche dans le code, le libellé, l'adresse et
-     * l'emprunteur (null = toutes). Ordre : rangées par adresse, prêts par retour prévu, zone tampon la
-     * plus ancienne d'abord, étiquetées par code, détruites la plus récente d'abord.
+     * Les boîtes d'un état, page par page. {@code query} cherche dans le code, le libellé, l'adresse,
+     * l'emprunteur et la personne (null = toutes). {@code sort} null = l'ordre propre à l'état : rangées
+     * par adresse, prêts par retour prévu, zone tampon la plus ancienne d'abord, étiquetées par code,
+     * détruites la plus récente d'abord.
      */
-    BoxPage byStage(TenantId tenant, BoxStage stage, String query, int offset, int limit);
+    BoxPage byStage(TenantId tenant, BoxStage stage, String query, BoxSort sort, boolean descending,
+                    int offset, int limit);
 
     /** Compteur d'un état : total, et combien sont en retard. */
     record StageCount(BoxStage stage, long count, long overdue) {}

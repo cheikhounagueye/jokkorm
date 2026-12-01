@@ -7,6 +7,7 @@ import com.jokkorm.domain.audit.AuditTargetType;
 import com.jokkorm.domain.physical.BoxStage;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxPage;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxSort;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxStatus;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.GestureKind;
@@ -87,12 +88,13 @@ public class MagasinFollowUpService {
     public record StageList(BoxStage stage, long total, int offset, List<Pending> boxes) {}
 
     @Transactional(readOnly = true)
-    public StageList boxes(BoxStage stage, String query, int offset, int limit) {
+    public StageList boxes(BoxStage stage, String query, BoxSort sort, boolean descending, int offset, int limit) {
         TenantId tenant = TenantContext.current();
         Instant now = clock.instant();
         Instant threshold = threshold(now);
         int from = Math.max(0, offset);
-        BoxPage page = queries.byStage(tenant, stage, query, from, Math.max(1, Math.min(limit, MAX_PAGE)));
+        BoxPage page = queries.byStage(tenant, stage, query, sort, descending, from,
+            Math.max(1, Math.min(limit, MAX_PAGE)));
         List<Pending> boxes = new ArrayList<>(page.boxes().size());
         for (BoxStatus b : page.boxes()) {
             boolean late = overdue(b, threshold, now);

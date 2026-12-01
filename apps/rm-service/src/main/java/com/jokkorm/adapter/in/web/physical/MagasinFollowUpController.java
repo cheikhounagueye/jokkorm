@@ -4,6 +4,7 @@ import com.jokkorm.application.physical.MagasinFollowUpService;
 import com.jokkorm.commons.role.RoleContext;
 import com.jokkorm.commons.role.UserRole;
 import com.jokkorm.domain.physical.BoxStage;
+import com.jokkorm.domain.physical.MagasinFollowUpQueries.BoxSort;
 import com.jokkorm.domain.physical.MagasinFollowUpQueries.Gesture;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -48,15 +49,18 @@ public class MagasinFollowUpController {
     @Operation(
         summary = "Les boîtes d'un état (une tuile du parcours), page par page.",
         description = "stage = DESTROYED, ON_LOAN, SHELVED, REMOVED, ARRIVED, IN_PREPARATION ou LABELLED (même calcul que "
-            + "les compteurs). q cherche dans le code, le libellé, l'adresse et l'emprunteur. limit ≤ 200. Rangées par "
-            + "adresse, prêts par retour prévu, zone tampon la plus ancienne d'abord.")
+            + "les compteurs). q cherche dans le code, le libellé, l'adresse, l'emprunteur et la personne. sort = BOX, "
+            + "SINCE, BY, WHERE ou RECORDS (desc=true pour l'ordre inverse), sur toute la liste ; sans sort : rangées "
+            + "par adresse, prêts par retour prévu, zone tampon la plus ancienne d'abord. limit ≤ 200.")
     public MagasinFollowUpService.StageList boxes(
         @RequestParam BoxStage stage,
         @RequestParam(required = false) String q,
+        @RequestParam(required = false) BoxSort sort,
+        @RequestParam(defaultValue = "false") boolean desc,
         @RequestParam(defaultValue = "0") int offset,
         @RequestParam(defaultValue = "50") int limit) {
         requireStaff();
-        return followUp.boxes(stage, q, offset, limit);
+        return followUp.boxes(stage, q, sort, desc, offset, limit);
     }
 
     @GetMapping("/journal")

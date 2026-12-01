@@ -132,8 +132,39 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
             tenant.value(), containerId, tenant.value(), tenant.value(), tenant.value()).stream().findFirst();
     }
 
+    /**
+     * Pour trier et chercher sur toute la liste d'un état (pas seulement la page) : qui a fait le dernier
+     * geste et où est la boîte, calculés pour ce seul état, d'une seule lecture par boîte.
+     */
+    private record StageKeys(String lateral, String by, String where) {}
+
+    private static StageKeys keys(BoxStage stage) {
+        String lastAudit = """
+            LEFT JOIN LATERAL (
+              SELECT a.actor, a.metadata FROM audit_event a
+              WHERE a.tenant_id = ? AND a.target_type = 'CONTAINER' AND a.target_id = b.id AND a.action IN (%s)
+              ORDER BY a.ts DESC LIMIT 1) x ON TRUE
+            """;
+        return switch (stage) {
+            case SHELVED -> new StageKeys(lastAudit.formatted("'CONTAINER_PLACED', 'CONTAINER_MOVED'"),
+                "x.actor", "b.position_path");
+            case REMOVED -> new StageKeys(lastAudit.formatted("'CONTAINER_REMOVED'"),
+                "x.actor", "substring(x.metadata from 'from=([^ ]+)')");
+            case IN_PREPARATION -> new StageKeys("""
+                LEFT JOIN LATERAL (
+                  SELECT m.actor FROM physical_movement m
+                  WHERE m.tenant_id = ? AND m.container_id = b.id
+                  ORDER BY m.occurred_at DESC LIMIT 1) x ON TRUE
+                """, "x.actor", "NULL::text");
+            case ARRIVED -> new StageKeys("", "b.received_by", "NULL::text");
+            case ON_LOAN -> new StageKeys("", "NULL::text", "b.borrower_name");
+            case LABELLED, DESTROYED -> new StageKeys("", "NULL::text", "b.position_path");
+        };
+    }
+
     @Override
-    public BoxPage byStage(TenantId tenant, BoxStage stage, String query, int offset, int limit) {
+    public BoxPage byStage(TenantId tenant, BoxStage stage, String query, BoxSort sort, boolean descending,
+                           int offset, int limit) {
         // Ne lit que les boîtes qui peuvent être dans cet état ; l'état exact est ensuite celui de BOXES.
         String filter = switch (stage) {
             case DESTROYED -> "AND c.state = 'DESTROYED'";
@@ -142,24 +173,42 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
             case SHELVED -> "AND c.position_id IS NOT NULL AND c.state <> 'DESTROYED'";
             case REMOVED, ARRIVED, IN_PREPARATION, LABELLED -> "AND c.position_id IS NULL AND c.state <> 'DESTROYED'";
         };
-        String order = switch (stage) {
-            case SHELVED -> "b.position_path, b.barcode";
-            case ON_LOAN -> "b.expected_return_at, b.barcode";
-            case LABELLED -> "b.barcode";
-            case DESTROYED -> "b.buffer_since DESC, b.barcode";
-            case REMOVED, ARRIVED, IN_PREPARATION -> "b.buffer_since, b.barcode";
-        };
+        String order;
+        if (sort == null) {
+            order = switch (stage) {
+                case SHELVED -> "b.position_path, b.barcode";
+                case ON_LOAN -> "b.expected_return_at, b.barcode";
+                case LABELLED -> "b.barcode";
+                case DESTROYED -> "b.buffer_since DESC, b.barcode";
+                case REMOVED, ARRIVED, IN_PREPARATION -> "b.buffer_since, b.barcode";
+            };
+        } else {
+            String column = switch (sort) {
+                case BOX -> "COALESCE(b.label, b.barcode)";
+                case SINCE -> stage == BoxStage.ON_LOAN ? "b.expected_return_at" : "b.buffer_since";
+                case BY -> "b.by_actor";
+                case WHERE -> "b.where_key";
+                case RECORDS -> "b.record_count";
+            };
+            order = column + (descending ? " DESC" : " ASC") + " NULLS LAST, b.barcode";
+        }
+        StageKeys k = keys(stage);
         List<Object> params = new ArrayList<>();
         params.add(tenant.value());
-        StringBuilder page = new StringBuilder(", pg AS (SELECT b.*, count(*) OVER () AS total FROM b WHERE b.stage = ?");
+        StringBuilder sql = new StringBuilder(BOXES.formatted(filter));
+        sql.append(", d AS (SELECT b.*, ").append(k.by()).append(" AS by_actor, ").append(k.where())
+            .append(" AS where_key FROM b ").append(k.lateral()).append(" WHERE b.stage = ?)\n");
+        if (!k.lateral().isEmpty()) params.add(tenant.value());
         params.add(stage.name());
+        sql.append(", pg AS (SELECT b.*, count(*) OVER () AS total FROM d b");
         String q = query == null ? "" : query.strip();
         if (!q.isEmpty()) {
-            String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
-            page.append(" AND (b.barcode ILIKE ? OR b.label ILIKE ? OR b.position_path ILIKE ? OR b.borrower_name ILIKE ?)");
-            for (int i = 0; i < 4; i++) params.add(like);
+            // L'adresse se cherche aussi telle qu'elle s'affiche : « SALLE-A · T04 · 3 · 06 ».
+            sql.append(" WHERE concat_ws(' ', b.barcode, b.label, b.position_path, replace(b.position_path, '/', ' · '), "
+                + "b.borrower_name, b.by_actor) ILIKE ?");
+            params.add("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
         }
-        page.append(" ORDER BY ").append(order).append(" LIMIT ? OFFSET ?)\n");
+        sql.append(" ORDER BY ").append(order).append(" LIMIT ? OFFSET ?)\n");
         params.add(limit);
         params.add(offset);
         params.add(tenant.value());
@@ -168,7 +217,7 @@ public class JdbcMagasinFollowUpQueries implements MagasinFollowUpQueries {
 
         List<BoxStatus> boxes = new ArrayList<>();
         long[] total = {0};
-        jdbc.query(BOXES.formatted(filter) + page + DETAILS.formatted("pg") + " ORDER BY " + order,
+        jdbc.query(sql + DETAILS.formatted("pg") + " ORDER BY " + order,
             rs -> {
                 total[0] = rs.getLong("total");
                 boxes.add(status(rs, boxes.size()));

@@ -1375,10 +1375,18 @@ export async function getFollowUp(): Promise<FollowUpSummary> {
   return parse<FollowUpSummary>(r);
 }
 
-/** Les boîtes d'un état ; `q` cherche dans le code, le libellé, l'adresse et l'emprunteur. */
-export async function getStageBoxes(stage: BoxStage, q: string, offset = 0, limit = 50): Promise<StageList> {
+/** Colonnes triables d'une liste de boîtes (tri sur toute la liste, côté serveur). */
+export type BoxSort = "BOX" | "SINCE" | "BY" | "WHERE" | "RECORDS";
+
+/**
+ * Les boîtes d'un état ; `q` cherche dans le code, le libellé, l'adresse, l'emprunteur et la personne.
+ * Sans `sort`, l'ordre propre à l'état.
+ */
+export async function getStageBoxes(stage: BoxStage, q: string, sort: { key: BoxSort; desc: boolean } | null,
+                                    offset = 0, limit = 50): Promise<StageList> {
   const qs = new URLSearchParams({ stage, offset: String(offset), limit: String(limit) });
   if (q.trim()) qs.set("q", q.trim());
+  if (sort) { qs.set("sort", sort.key); qs.set("desc", String(sort.desc)); }
   const r = await fetch(`${MAGASIN}/boxes?${qs}`, { headers: accessHeaders() });
   return parse<StageList>(r);
 }

@@ -11,7 +11,7 @@ import {
 } from "@/components/ui";
 import {
   getBoxFollowUp, getCurrentActor, getFollowUp, getJournal, getStageBoxes, listPendingConditioning,
-  type BoxStage, type FollowUpPending, type Gesture, type GestureKind,
+  type BoxSort, type BoxStage, type FollowUpPending, type Gesture, type GestureKind,
 } from "@/lib/api";
 import { Icons } from "@/lib/icons";
 import { boxName, day, daysSince, gestureCotes, gestureDetail, shortPath, when } from "../_components/followUp";
@@ -53,6 +53,8 @@ function Suivi() {
   const [me, setMe] = useState("");
   const [stageFilter, setStageFilter] = useState<BoxStage | null>(null);
   const [pendingWho, setPendingWho] = useState<Who>("all");
+  const [pendingSort, setPendingSort] = useState<SortState>(null);
+  const [pendingSearch, setPendingSearch] = useState("");
   const [period, setPeriod] = useState<Period>("today");
   const [journalWho, setJournalWho] = useState<Who>("all");
   const [gestureFilter, setGestureFilter] = useState<GestureFilter>("all");
@@ -78,8 +80,14 @@ function Suivi() {
   const data = followUp.data;
   const counts = useMemo(() => new Map(data?.stages.map((s) => [s.stage, s]) ?? []), [data]);
 
-  const pending = useMemo(() => (data?.toFinish ?? [])
-    .filter((p) => pendingWho === "all" || p.box.by === me), [data, pendingWho, me]);
+  // « À terminer » tient en une liste (300 au plus) : recherche et tri sur place.
+  const pending = useMemo(() => {
+    const q = pendingSearch.trim().toLowerCase();
+    const rows = (data?.toFinish ?? [])
+      .filter((p) => pendingWho === "all" || p.box.by === me)
+      .filter((p) => !q || searchText(p).includes(q));
+    return pendingSort ? [...rows].sort(comparePending(pendingSort)) : rows;
+  }, [data, pendingWho, me, pendingSearch, pendingSort]);
 
   const gestures = useMemo(() => {
     const kinds = GESTURE_FILTER[gestureFilter].kinds;
@@ -135,25 +143,28 @@ function Suivi() {
         <div style={{ padding: "16px 18px 12px" }}>
           <CardHeader
             title={`À terminer${data ? ` · ${data.toFinish.length}${data.truncated ? "+" : ""}` : ""}`}
-            subtitle="Boîtes arrivées, en préparation ou retirées, et prêts en retard : la plus ancienne en haut. Toucher une tuile montre ses boîtes."
+            subtitle={`Boîtes arrivées, en préparation ou retirées, et prêts en retard. ${pendingSort
+              ? sortPhrase("ARRIVED", pendingSort) : "La plus ancienne en haut."} Toucher une tuile montre ses boîtes ; toucher un titre de colonne trie.`}
             action={
-              <Segmented<Who> value={pendingWho} onChange={setPendingWho}
-                options={[{ value: "all", label: "Tout le monde" }, { value: "me", label: "Mes gestes" }]} />
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <input value={pendingSearch} onChange={(e) => setPendingSearch(e.target.value)}
+                  placeholder="Boîte, code, adresse, personne…" aria-label="Chercher dans les boîtes à terminer"
+                  style={{ ...selectStyle, minWidth: 220 }} />
+                <Segmented<Who> value={pendingWho} onChange={setPendingWho}
+                  options={[{ value: "all", label: "Tout le monde" }, { value: "me", label: "Mes gestes" }]} />
+              </div>
             }
           />
         </div>
         {followUp.isLoading && <p style={muted}>Chargement…</p>}
         {data && pending.length === 0 && (
           <EmptyState icon={<Icons.success size={30} />} title="Rien à terminer"
-            description={pendingWho === "me" ? "Aucune boîte avec ce filtre." : "Toutes les boîtes sont à leur place."} />
+            description={pendingWho === "me" || pendingSearch.trim() ? "Aucune boîte avec ce filtre." : "Toutes les boîtes sont à leur place."} />
         )}
         {pending.length > 0 && (
           <table>
             <thead>
-              <tr>
-                <th>Boîte</th><th>État</th><th>Depuis</th><th>Par</th><th>Où</th>
-                <th style={{ textAlign: "right" }}>Dossiers</th><th>Prochaine action</th>
-              </tr>
+              <SortHeader sort={pendingSort} onSort={setPendingSort} sortableState sinceLabel="Depuis" />
             </thead>
             <tbody>
               {pending.map((p) => <PendingRow key={p.box.id} p={p} onOpen={() => select(p.box.id)} />)}
@@ -240,28 +251,44 @@ function StageTile({ icon, tone, label, value, note, active, onClick }: {
   );
 }
 
-/** Ce que montre chaque tuile, dit en tête de sa liste. */
-const STAGE_LIST: Record<BoxStage, { subtitle: string; empty: string }> = {
-  LABELLED: { subtitle: "Étiquetées, jamais pointées ni remplies : en stock ou chez le service versant.", empty: "Aucune boîte seulement étiquetée." },
-  IN_PREPARATION: { subtitle: "Des dossiers dedans, arrivée pas encore pointée : la plus ancienne en haut.", empty: "Aucune boîte en préparation." },
-  ARRIVED: { subtitle: "Pointées à l'arrivée, en zone tampon, à ranger : la plus ancienne en haut.", empty: "Aucune boîte à ranger." },
-  SHELVED: { subtitle: "À leur place, rangées par adresse.", empty: "Aucune boîte rangée." },
-  ON_LOAN: { subtitle: "Sorties en prêt, place gardée : par date de retour prévue.", empty: "Aucune boîte en prêt." },
-  REMOVED: { subtitle: "Retirées de leur tablette, ni rangées ni pointées depuis : la plus ancienne en haut.", empty: "Aucune boîte retirée." },
-  DESTROYED: { subtitle: "Détruites : la plus récente en haut.", empty: "Aucune boîte détruite." },
+/** Ce que montre chaque tuile, et son ordre quand on n'a rien trié. */
+const STAGE_LIST: Record<BoxStage, { what: string; order: string; empty: string }> = {
+  LABELLED: { what: "Étiquetées, jamais pointées ni remplies : en stock ou chez le service versant.", order: "Par code.", empty: "Aucune boîte seulement étiquetée." },
+  IN_PREPARATION: { what: "Des dossiers dedans, arrivée pas encore pointée.", order: "La plus ancienne en haut.", empty: "Aucune boîte en préparation." },
+  ARRIVED: { what: "Pointées à l'arrivée, en zone tampon, à ranger.", order: "La plus ancienne en haut.", empty: "Aucune boîte à ranger." },
+  SHELVED: { what: "À leur place.", order: "Par adresse.", empty: "Aucune boîte rangée." },
+  ON_LOAN: { what: "Sorties en prêt, place gardée.", order: "Par date de retour prévue.", empty: "Aucune boîte en prêt." },
+  REMOVED: { what: "Retirées de leur tablette, ni rangées ni pointées depuis.", order: "La plus ancienne en haut.", empty: "Aucune boîte retirée." },
+  DESTROYED: { what: "Détruites.", order: "La plus récente en haut.", empty: "Aucune boîte détruite." },
 };
+
+/** L'ordre choisi, dit en clair : « Triées par personne, de A à Z. » */
+function sortPhrase(stage: BoxStage, sort: NonNullable<SortState>): string {
+  const [label, up, down] = {
+    BOX: ["boîte", "de A à Z", "de Z à A"],
+    STATE: ["état", "dans l'ordre du parcours", "en remontant le parcours"],
+    SINCE: stage === "ON_LOAN" ? ["retour prévu", "le plus proche en haut", "le plus lointain en haut"]
+      : ["date", "la plus ancienne en haut", "la plus récente en haut"],
+    BY: ["personne", "de A à Z", "de Z à A"],
+    WHERE: stage === "ON_LOAN" ? ["emprunteur", "de A à Z", "de Z à A"] : ["adresse", "de A à Z", "de Z à A"],
+    RECORDS: ["nombre de dossiers", "le moins rempli en haut", "le plus rempli en haut"],
+  }[sort.key];
+  return `Triées par ${label}, ${sort.desc ? down : up}.`;
+}
 
 /** Les boîtes d'une tuile, cherchées et chargées sur le serveur, 50 par 50. */
 function StageBoxes({ stage, onClose, onOpen }: { stage: BoxStage; onClose: () => void; onOpen: (id: string) => void }) {
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
+  const [sort, setSort] = useState<SortState>(null);
   useEffect(() => {
     const t = setTimeout(() => setQ(text.trim()), 250);
     return () => clearTimeout(t);
   }, [text]);
+  const serverSort = sort && sort.key !== "STATE" ? { key: sort.key, desc: sort.desc } : null;
   const list = useInfiniteQuery({
-    queryKey: ["stage-boxes", stage, q],
-    queryFn: ({ pageParam }) => getStageBoxes(stage, q, pageParam, 50),
+    queryKey: ["stage-boxes", stage, q, serverSort?.key ?? null, serverSort?.desc ?? null],
+    queryFn: ({ pageParam }) => getStageBoxes(stage, q, serverSort, pageParam, 50),
     initialPageParam: 0,
     getNextPageParam: (last) => {
       const next = last.offset + last.boxes.length;
@@ -276,10 +303,10 @@ function StageBoxes({ stage, onClose, onOpen }: { stage: BoxStage; onClose: () =
       <div style={{ padding: "16px 18px 12px" }}>
         <CardHeader
           title={`${meta.plural}${total !== undefined ? ` · ${total}` : ""}`}
-          subtitle={STAGE_LIST[stage].subtitle}
+          subtitle={`${STAGE_LIST[stage].what} ${sort ? sortPhrase(stage, sort) : STAGE_LIST[stage].order}`}
           action={
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Boîte, code, adresse, emprunteur…"
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Boîte, code, adresse, personne…"
                 aria-label={`Chercher dans les boîtes ${meta.plural.toLowerCase()}`} style={{ ...selectStyle, minWidth: 240 }} />
               <Button size="sm" variant="ghost" onClick={onClose} icon={<Icons.close size={13} />}>Revenir à « À terminer »</Button>
             </div>
@@ -295,10 +322,7 @@ function StageBoxes({ stage, onClose, onOpen }: { stage: BoxStage; onClose: () =
       {boxes.length > 0 && (
         <table>
           <thead>
-            <tr>
-              <th>Boîte</th><th>État</th><th>{stage === "ON_LOAN" ? "Retour prévu" : "Depuis"}</th><th>Par</th><th>Où</th>
-              <th style={{ textAlign: "right" }}>Dossiers</th><th>Prochaine action</th>
-            </tr>
+            <SortHeader sort={sort} onSort={setSort} sinceLabel={stage === "ON_LOAN" ? "Retour prévu" : "Depuis"} />
           </thead>
           <tbody>
             {boxes.map((p) => <PendingRow key={p.box.id} p={p} onOpen={() => onOpen(p.box.id)} />)}
@@ -317,16 +341,82 @@ function StageBoxes({ stage, onClose, onOpen }: { stage: BoxStage; onClose: () =
   );
 }
 
-function PendingRow({ p, onOpen }: { p: FollowUpPending; onOpen: () => void }) {
-  const b = p.box;
-  const meta = BOX_STAGE[b.stage];
-  const where = b.stage === "REMOVED" ? `Retirée de ${shortPath(b.fromPath)}`
+type SortKey = BoxSort | "STATE";
+type SortState = { key: SortKey; desc: boolean } | null;
+
+/**
+ * Les titres de colonne d'une liste de boîtes : toucher un titre trie, le toucher encore inverse l'ordre.
+ * « État » ne trie que la liste « À terminer » : dans une tuile, toutes les boîtes ont le même.
+ */
+function SortHeader({ sort, onSort, sortableState = false, sinceLabel }: {
+  sort: SortState; onSort: (s: SortState) => void; sortableState?: boolean; sinceLabel: string;
+}) {
+  const th = (key: SortKey | null, label: string, align: "left" | "right" = "left") => {
+    if (!key) return <th style={{ textAlign: align }}>{label}</th>;
+    const active = sort?.key === key;
+    const next: SortState = active ? { key, desc: !sort!.desc } : { key, desc: false };
+    return (
+      <th style={{ textAlign: align }} aria-sort={active ? (sort!.desc ? "descending" : "ascending") : "none"}>
+        <button type="button" onClick={() => onSort(next)} title={`Trier par ${label.toLowerCase()}`}
+          style={{ ...sortButton, justifyContent: align === "right" ? "flex-end" : "flex-start",
+            color: active ? "var(--text-primary)" : "inherit" }}>
+          {label}
+          <span aria-hidden style={{ fontSize: 10, opacity: active ? 1 : 0.35 }}>{active ? (sort!.desc ? "▼" : "▲") : "▲▼"}</span>
+        </button>
+      </th>
+    );
+  };
+  return (
+    <tr>
+      {th("BOX", "Boîte")}{th(sortableState ? "STATE" : null, "État")}{th("SINCE", sinceLabel)}{th("BY", "Par")}
+      {th("WHERE", "Où")}{th("RECORDS", "Dossiers", "right")}<th>Prochaine action</th>
+    </tr>
+  );
+}
+
+/** Où est la boîte, dit comme dans la colonne « Où ». */
+function whereText(b: FollowUpPending["box"]): string {
+  return b.stage === "REMOVED" ? `Retirée de ${shortPath(b.fromPath)}`
     : b.stage === "ON_LOAN" ? `Chez ${b.loanBorrower ?? "l'emprunteur"}, retour prévu le ${day(b.loanDue)}`
       + (b.positionPath ? ` · place gardée : ${shortPath(b.positionPath)}` : "")
     : b.stage === "SHELVED" ? shortPath(b.positionPath)
     : b.stage === "LABELLED" ? "Pas encore pointée"
     : b.stage === "DESTROYED" ? "—"
     : "Zone tampon";
+}
+
+function searchText(p: FollowUpPending): string {
+  const b = p.box;
+  return `${b.label ?? ""} ${b.barcode} ${b.by ?? ""} ${whereText(b)} ${b.positionPath ?? ""} ${BOX_STAGE[b.stage].label}`.toLowerCase();
+}
+
+/** Tri de la liste « À terminer », sur place ; les valeurs absentes vont à la fin, dans les deux sens. */
+function comparePending(sort: NonNullable<SortState>) {
+  const collator = new Intl.Collator("fr", { numeric: true, sensitivity: "base" });
+  const key = (p: FollowUpPending): string | number | null => {
+    const b = p.box;
+    switch (sort.key) {
+      case "BOX": return boxName(b.label, b.barcode);
+      case "STATE": return BOX_STAGE_ORDER.indexOf(b.stage) * 2 + (p.overdue ? 0 : 1);
+      case "SINCE": return b.since ? new Date(b.since).getTime() : null;
+      case "BY": return b.by;
+      case "WHERE": return whereText(b);
+      case "RECORDS": return b.recordCount;
+    }
+  };
+  return (x: FollowUpPending, y: FollowUpPending) => {
+    const a = key(x);
+    const c = key(y);
+    if (a === null || c === null) return a === c ? 0 : a === null ? 1 : -1;
+    const n = typeof a === "number" && typeof c === "number" ? a - c : collator.compare(String(a), String(c));
+    return (sort.desc ? -n : n) || collator.compare(x.box.barcode, y.box.barcode);
+  };
+}
+
+function PendingRow({ p, onOpen }: { p: FollowUpPending; onOpen: () => void }) {
+  const b = p.box;
+  const meta = BOX_STAGE[b.stage];
+  const where = whereText(b);
   const age = b.stage === "ON_LOAN" ? null : daysSince(b.since);
   return (
     <tr onClick={onOpen} style={{ cursor: "pointer" }}>
@@ -489,6 +579,11 @@ const selectStyle: React.CSSProperties = {
 const linkButton: React.CSSProperties = {
   border: "none", background: "none", padding: 0, font: "inherit", color: "var(--brand-500)", fontWeight: 600,
   cursor: "pointer", textAlign: "left",
+};
+/** Titre de colonne triable : garde l'allure du titre (majuscules, couleur) et devient un bouton. */
+const sortButton: React.CSSProperties = {
+  display: "inline-flex", alignItems: "center", gap: 5, width: "100%", border: "none", background: "none",
+  padding: 0, font: "inherit", letterSpacing: "inherit", textTransform: "inherit", cursor: "pointer",
 };
 const dt: React.CSSProperties = { color: "var(--text-tertiary)" };
 const dd: React.CSSProperties = { margin: 0 };
